@@ -1,14 +1,14 @@
 # SmartLedger-C 組員分工與開發任務說明
 
 > 更新日期：2026-12-15  
-> 適用對象：SmartLedger-C 三人小組（你 + 兩位組員）  
+> 適用對象：SmartLedger-C 三人小組（組長 + 兩位組員）  
 > 依據：`AGENTS.md` 專案規格與 Git 協作紅線
 
 ---
 
 ## 一、目前狀態
 
-- `main` 已同步至 merge 後的commit：`c10b754`
+- `main` 已同步至 merge 後的 commit：`c10b754`
 - 已從最新 `main` 建立並推送 4 個開發分支：
   - `feat/core-ledger`
   - `feat/json-parser`
@@ -27,7 +27,7 @@
 | `feat/ai-bridge` | 組員 B（AI 串接）| `include/ai_bridge.h`、`src/ai_bridge.c`、`Makefile` | 先完成 `feat/json-parser` |
 | `feat/ui-report` | 組員 C（UI／報表）| `include/ui.h`、`src/ui.c` | 無 |
 
-> 我先假定你認領**組員 A（核心與檔案）**。若你想做 AI 或 UI，跟其他組員對調即可，分支可用原本的不用改。
+> 此處先假定**組長**認領**組員 A（核心與檔案）**。若組長想做 AI 或 UI，跟其他組員對調即可，分支可用原本的不用改。
 
 **遠端分支**
 
@@ -111,7 +111,7 @@
    - Timeout 設 5 秒
    - 連線失敗或回傳異常時印出提示、回傳 `-1`，退回手動輸入
    - 嚴禁 segfault
-5. 若需 API Key，在 `config.example.h` 放範本鉅集；真 key 放本機 `config.h`，**不要提交**（`.gitignore` 已忽略）。
+5. 若需 API Key，在 `config.example.h` 放範本設定；真 key 放本機 `config.h`，**不要提交**（`.gitignore` 已忽略）。
 
 **不要修改**
 
@@ -162,21 +162,21 @@
 
 ```bash
 git fetch --all
-git checkout feat/core-ledger      # 依你的分支替換
+git checkout feat/core-ledger      # 依自己負責的分支替換
 # 若本機沒有該分支：
 # git checkout -b feat/core-ledger origin/feat/core-ledger
 ```
 
 1. **只改自己分支、只改自己負責的檔案**。
 2. 不要直接在 `main` 開發、commit 或本地 `git merge`。
-3. 若 `main` 有更新：`git fetch` 後用 `git rebase origin/main`，或告知我處理。
+3. 若 `main` 有更新：`git fetch` 後用 `git rebase origin/main`，或告知組長處理。
 4. Commit 前 Gate Check（全部通過才能 commit）：
    - [ ] `make clean && make`：0 error、無嚴重 warning
    - [ ] 對應模組測試／邊界測試通過
    - [ ] `git status`、`git diff` 無 `*.o`、`smartledger`、`data/records.csv`、`include/config.h`
 5. Commit 訊息：
    - 繁體中文
-   - 格式：`[Type]: 簡短描述`，≤ 50 字
+   - 格式：`Type: 簡短描述`（例如 `feat: 新增帳目功能`），≤ 50 字
    - Type 僅限：`feat`、`chore`、`refactor`、`docs`、`fix`
 6. 完成後：
    ```bash
@@ -221,6 +221,6 @@ Type 僅限：`[Feature]`、`[Fix]`、`[refactor]`、`[docs]`、`[test]`
 
 - `include/config.h` 是機密設定，已列入 `.gitignore`，**絕對不要 commit**。
 - `data/records.csv` 是個人測試資料，也不要 commit；範例用 `data/sample.csv`。
-- 四人（三人）不要同時改同一個檔案；若要跨模組整合，先開 PR 合併後再由我統一處理 `main.c` 串接。
-- 任何commit前都要跑 Gate Check；未通過不要 commit 或開 PR。
+- 三人不要同時改同一個檔案；若要跨模組整合，先開 PR 合併後再由組長統一處理 `main.c` 串接。
+- 任何 commit 前都要跑 Gate Check；未通過不要 commit 或開 PR。
 - 開完 PR 後停止寫入，等待組員人工審查與合併。
