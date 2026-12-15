@@ -53,6 +53,15 @@ cJSON *cJSON_CreateObject(void)
     return item;
 }
 
+cJSON *cJSON_CreateArray(void)
+{
+    cJSON *item = cjson_new_item();
+    if (item != NULL) {
+        item->type = cJSON_Array;
+    }
+    return item;
+}
+
 cJSON *cJSON_CreateString(const char *string)
 {
     cJSON *item = cjson_new_item();
@@ -100,6 +109,47 @@ void cJSON_AddItemToObject(cJSON *object, const char *string, cJSON *item)
     cjson_append(object, item);
 }
 
+void cJSON_AddItemToArray(cJSON *array, cJSON *item)
+{
+    if (array == NULL || item == NULL) {
+        return;
+    }
+    cjson_append(array, item);
+}
+
+int cJSON_GetArraySize(const cJSON *array)
+{
+    const cJSON *child;
+    int size = 0;
+
+    if (array == NULL) {
+        return 0;
+    }
+
+    child = array->child;
+    while (child != NULL) {
+        size++;
+        child = child->next;
+    }
+    return size;
+}
+
+cJSON *cJSON_GetArrayItem(const cJSON *array, int index)
+{
+    cJSON *child;
+    int i;
+
+    if (array == NULL || index < 0) {
+        return NULL;
+    }
+
+    child = array->child;
+    for (i = 0; child != NULL && i < index; i++) {
+        child = child->next;
+    }
+    return child;
+}
+
 cJSON *cJSON_GetObjectItem(const cJSON *object, const char *string)
 {
     cJSON *child;
@@ -138,7 +188,11 @@ typedef struct {
     const char *content;
     size_t length;
     size_t offset;
+    int depth; /* 目前巢狀深度，防止惡意超深 JSON 造成堆疊溢位 */
 } cjson_parse_ctx;
+
+/* 巢狀深度上限：超過視為格式錯誤，避免遞迴解析時堆疊溢位 */
+#define CJSON_MAX_DEPTH 100
 
 static void skip_ws(cjson_parse_ctx *ctx)
 {
@@ -146,6 +200,60 @@ static void skip_ws(cjson_parse_ctx *ctx)
            isspace((unsigned char)ctx->content[ctx->offset])) {
         ctx->offset++;
     }
+}
+
+/* 將 Unicode 碼點編碼為 UTF-8，寫入 out（至少 4 Bytes 空間），回傳寫入長度 */
+static int utf8_encode(unsigned int cp, char *out)
+{
+    if (cp < 0x80u) {
+        out[0] = (char)cp;
+        return 1;
+    }
+    if (cp < 0x800u) {
+        out[0] = (char)(0xC0u | (cp >> 6));
+        out[1] = (char)(0x80u | (cp & 0x3Fu));
+        return 2;
+    }
+    if (cp < 0x10000u) {
+        out[0] = (char)(0xE0u | (cp >> 12));
+        out[1] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+        out[2] = (char)(0x80u | (cp & 0x3Fu));
+        return 3;
+    }
+    out[0] = (char)(0xF0u | (cp >> 18));
+    out[1] = (char)(0x80u | ((cp >> 12) & 0x3Fu));
+    out[2] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
+    out[3] = (char)(0x80u | (cp & 0x3Fu));
+    return 4;
+}
+
+/* 讀取 4 位十六進位數字（\uXXXX），失敗回傳 0 */
+static int parse_hex4(cjson_parse_ctx *ctx, unsigned int *out)
+{
+    unsigned int value = 0;
+    int i;
+
+    if (ctx->offset + 4 > ctx->length) {
+        return 0;
+    }
+    for (i = 0; i < 4; i++) {
+        char c = ctx->content[ctx->offset + (size_t)i];
+        unsigned int digit;
+
+        if (c >= '0' && c <= '9') {
+            digit = (unsigned int)(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            digit = (unsigned int)(c - 'a' + 10u);
+        } else if (c >= 'A' && c <= 'F') {
+            digit = (unsigned int)(c - 'A' + 10u);
+        } else {
+            return 0;
+        }
+        value = value * 16u + digit;
+    }
+    ctx->offset += 4;
+    *out = value;
+    return 1;
 }
 
 static int parse_string(cjson_parse_ctx *ctx, char **out)
@@ -174,6 +282,11 @@ static int parse_string(cjson_parse_ctx *ctx, char **out)
             return 1;
         }
 
+        /* JSON 字串內不可包含原始控制字元（U+0000 ~ U+001F） */
+        if ((unsigned char)c < 0x20u) {
+            goto fail;
+        }
+
         if (c == '\\') {
             if (ctx->offset >= ctx->length) {
                 break;
@@ -188,29 +301,111 @@ static int parse_string(cjson_parse_ctx *ctx, char **out)
             case 'n':  buffer[pos++] = '\n'; break;
             case 'r':  buffer[pos++] = '\r'; break;
             case 't':  buffer[pos++] = '\t'; break;
-            default:   buffer[pos++] = c;    break;
+            case 'u': {
+                unsigned int cp;
+                char utf8[4];
+                int n;
+                int i;
+
+                if (!parse_hex4(ctx, &cp)) {
+                    goto fail;
+                }
+                if (cp >= 0xD800u && cp <= 0xDBFFu) {
+                    /* 高代理項：必須緊接 \uDC00-\uDFFF 的低代理項 */
+                    unsigned int lo;
+
+                    if (ctx->offset + 6 > ctx->length ||
+                        ctx->content[ctx->offset] != '\\' ||
+                        ctx->content[ctx->offset + 1] != 'u') {
+                        goto fail;
+                    }
+                    ctx->offset += 2;
+                    if (!parse_hex4(ctx, &lo) ||
+                        lo < 0xDC00u || lo > 0xDFFFu) {
+                        goto fail;
+                    }
+                    cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
+                } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
+                    goto fail; /* 孤立的低代理項 */
+                }
+                n = utf8_encode(cp, utf8);
+                for (i = 0; i < n; i++) {
+                    buffer[pos++] = utf8[i];
+                }
+                break;
+            }
+            default:
+                goto fail; /* 未知的跳脫序列，依 JSON 規格視為格式錯誤 */
             }
         } else {
             buffer[pos++] = c;
         }
     }
 
+fail:
     free(buffer);
     return 0;
 }
 
 static int parse_number(cjson_parse_ctx *ctx, double *out)
 {
+    size_t start = ctx->offset;
+    size_t i = ctx->offset;
     char *end;
     double value;
 
-    errno = 0;
-    value = strtod(ctx->content + ctx->offset, &end);
-    if (end == ctx->content + ctx->offset || errno != 0) {
+    /* 負號（可選） */
+    if (i < ctx->length && ctx->content[i] == '-') {
+        i++;
+    }
+
+    /* 整數部：0 或 [1-9][0-9]*（禁止前導零，如 01） */
+    if (i >= ctx->length) {
+        return 0;
+    }
+    if (ctx->content[i] == '0') {
+        i++;
+    } else if (ctx->content[i] >= '1' && ctx->content[i] <= '9') {
+        while (i < ctx->length && ctx->content[i] >= '0' && ctx->content[i] <= '9') {
+            i++;
+        }
+    } else {
         return 0;
     }
 
-    ctx->offset = (size_t)(end - ctx->content);
+    /* 小數部（可選）：. 後面至少一位數字 */
+    if (i < ctx->length && ctx->content[i] == '.') {
+        i++;
+        if (i >= ctx->length || ctx->content[i] < '0' || ctx->content[i] > '9') {
+            return 0;
+        }
+        while (i < ctx->length && ctx->content[i] >= '0' && ctx->content[i] <= '9') {
+            i++;
+        }
+    }
+
+    /* 指數部（可選）：e/E 後可帶正負號，至少一位數字 */
+    if (i < ctx->length && (ctx->content[i] == 'e' || ctx->content[i] == 'E')) {
+        i++;
+        if (i < ctx->length && (ctx->content[i] == '+' || ctx->content[i] == '-')) {
+            i++;
+        }
+        if (i >= ctx->length || ctx->content[i] < '0' || ctx->content[i] > '9') {
+            return 0;
+        }
+        while (i < ctx->length && ctx->content[i] >= '0' && ctx->content[i] <= '9') {
+            i++;
+        }
+    }
+
+    errno = 0;
+    value = strtod(ctx->content + start, &end);
+    /* 文法驗證通過後 strtod 必須恰好消耗相同長度；ERANGE 代表溢位，一併拒絕 */
+    if (end != ctx->content + i || errno == ERANGE) {
+        return 0;
+    }
+
+    ctx->offset = i;
     *out = value;
     return 1;
 }
@@ -230,107 +425,197 @@ static int parse_literal(cjson_parse_ctx *ctx, const char *literal)
     return 1;
 }
 
+static cJSON *parse_value(cjson_parse_ctx *ctx);
+static cJSON *parse_object(cjson_parse_ctx *ctx);
+static cJSON *parse_array(cjson_parse_ctx *ctx);
+
 static cJSON *parse_object(cjson_parse_ctx *ctx)
 {
     cJSON *object = cJSON_CreateObject();
+    int ok = 0;
 
-    if (object == NULL) {
+    if (object == NULL || ctx->depth >= CJSON_MAX_DEPTH) {
+        cJSON_Delete(object);
         return NULL;
     }
+    ctx->depth++;
 
     ctx->offset++; /* '{' */
     skip_ws(ctx);
 
     if (ctx->offset < ctx->length && ctx->content[ctx->offset] == '}') {
         ctx->offset++;
-        return object;
+        ok = 1;
+    } else {
+        for (;;) {
+            char *key = NULL;
+            cJSON *value = NULL;
+
+            skip_ws(ctx);
+            if (!parse_string(ctx, &key)) {
+                goto done;
+            }
+
+            skip_ws(ctx);
+            if (ctx->offset >= ctx->length || ctx->content[ctx->offset] != ':') {
+                free(key);
+                goto done;
+            }
+            ctx->offset++;
+            skip_ws(ctx);
+
+            value = parse_value(ctx);
+            if (value == NULL) {
+                free(key);
+                goto done;
+            }
+
+            value->string = key;
+            cjson_append(object, value);
+
+            skip_ws(ctx);
+            if (ctx->offset >= ctx->length) {
+                goto done;
+            }
+            if (ctx->content[ctx->offset] == ',') {
+                ctx->offset++;
+                continue;
+            }
+            if (ctx->content[ctx->offset] == '}') {
+                ctx->offset++;
+                ok = 1;
+            }
+            goto done;
+        }
     }
 
-    for (;;) {
-        char *key = NULL;
-        cJSON *value = NULL;
-        char c;
+done:
+    ctx->depth--;
+    if (!ok) {
+        cJSON_Delete(object);
+        return NULL;
+    }
+    return object;
+}
 
-        skip_ws(ctx);
-        if (!parse_string(ctx, &key)) {
-            goto fail;
-        }
+static cJSON *parse_array(cjson_parse_ctx *ctx)
+{
+    cJSON *array = cJSON_CreateArray();
+    int ok = 0;
 
-        skip_ws(ctx);
-        if (ctx->offset >= ctx->length || ctx->content[ctx->offset] != ':') {
-            free(key);
-            goto fail;
-        }
+    if (array == NULL || ctx->depth >= CJSON_MAX_DEPTH) {
+        cJSON_Delete(array);
+        return NULL;
+    }
+    ctx->depth++;
+
+    ctx->offset++; /* '[' */
+    skip_ws(ctx);
+
+    if (ctx->offset < ctx->length && ctx->content[ctx->offset] == ']') {
         ctx->offset++;
-        skip_ws(ctx);
+        ok = 1;
+    } else {
+        for (;;) {
+            cJSON *value;
 
-        if (ctx->offset >= ctx->length) {
-            free(key);
-            goto fail;
-        }
+            skip_ws(ctx);
+            value = parse_value(ctx);
+            if (value == NULL) {
+                goto done;
+            }
+            cjson_append(array, value);
 
-        c = ctx->content[ctx->offset];
-        if (c == '"') {
-            char *text = NULL;
-            if (!parse_string(ctx, &text)) {
-                free(key);
-                goto fail;
+            skip_ws(ctx);
+            if (ctx->offset >= ctx->length) {
+                goto done;
             }
-            value = cJSON_CreateString(text);
-            free(text);
-        } else if (c == '-' || (c >= '0' && c <= '9')) {
-            double number;
-            if (!parse_number(ctx, &number)) {
-                free(key);
-                goto fail;
+            if (ctx->content[ctx->offset] == ',') {
+                ctx->offset++;
+                continue;
             }
-            value = cJSON_CreateNumber(number);
-        } else if (parse_literal(ctx, "true")) {
-            value = cjson_new_item();
-            if (value != NULL) {
-                value->type = cJSON_True;
+            if (ctx->content[ctx->offset] == ']') {
+                ctx->offset++;
+                ok = 1;
             }
-        } else if (parse_literal(ctx, "false")) {
-            value = cjson_new_item();
-            if (value != NULL) {
-                value->type = cJSON_False;
-            }
-        } else if (parse_literal(ctx, "null")) {
-            value = cjson_new_item();
-            if (value != NULL) {
-                value->type = cJSON_NULL;
-            }
-        } else {
-            free(key);
-            goto fail;
+            goto done;
         }
-
-        if (value == NULL) {
-            free(key);
-            goto fail;
-        }
-
-        value->string = key;
-        cjson_append(object, value);
-
-        skip_ws(ctx);
-        if (ctx->offset >= ctx->length) {
-            goto fail;
-        }
-        if (ctx->content[ctx->offset] == ',') {
-            ctx->offset++;
-            continue;
-        }
-        if (ctx->content[ctx->offset] == '}') {
-            ctx->offset++;
-            return object;
-        }
-        goto fail;
     }
 
-fail:
-    cJSON_Delete(object);
-    return NULL;
+done:
+    ctx->depth--;
+    if (!ok) {
+        cJSON_Delete(array);
+        return NULL;
+    }
+    return array;
+}
+
+/* 解析任何型別的 JSON 值（物件、陣列、字串、數字、true/false/null） */
+static cJSON *parse_value(cjson_parse_ctx *ctx)
+{
+    if (ctx->offset >= ctx->length) {
+        return NULL;
+    }
+
+    switch (ctx->content[ctx->offset]) {
+    case '"': {
+        char *text = NULL;
+        cJSON *item;
+
+        if (!parse_string(ctx, &text)) {
+            return NULL;
+        }
+        item = cJSON_CreateString(text);
+        free(text);
+        return item;
+    }
+    case '-':
+    case '0': case '1': case '2': case '3': case '4':
+    case '5': case '6': case '7': case '8': case '9': {
+        double number;
+        cJSON *item;
+
+        if (!parse_number(ctx, &number)) {
+            return NULL;
+        }
+        item = cJSON_CreateNumber(number);
+        return item;
+    }
+    case '{':
+        return parse_object(ctx);
+    case '[':
+        return parse_array(ctx);
+    case 't':
+        if (parse_literal(ctx, "true")) {
+            cJSON *item = cjson_new_item();
+            if (item != NULL) {
+                item->type = cJSON_True;
+            }
+            return item;
+        }
+        return NULL;
+    case 'f':
+        if (parse_literal(ctx, "false")) {
+            cJSON *item = cjson_new_item();
+            if (item != NULL) {
+                item->type = cJSON_False;
+            }
+            return item;
+        }
+        return NULL;
+    case 'n':
+        if (parse_literal(ctx, "null")) {
+            cJSON *item = cjson_new_item();
+            if (item != NULL) {
+                item->type = cJSON_NULL;
+            }
+            return item;
+        }
+        return NULL;
+    default:
+        return NULL;
+    }
 }
 
 cJSON *cJSON_Parse(const char *value)
@@ -345,13 +630,10 @@ cJSON *cJSON_Parse(const char *value)
     ctx.content = value;
     ctx.length = strlen(value);
     ctx.offset = 0;
+    ctx.depth = 0;
 
     skip_ws(&ctx);
-    if (ctx.offset >= ctx.length || ctx.content[ctx.offset] != '{') {
-        return NULL; /* 本精簡版僅解析物件 */
-    }
-
-    item = parse_object(&ctx);
+    item = parse_value(&ctx);
     if (item == NULL) {
         return NULL;
     }
