@@ -86,6 +86,11 @@ int ledger_add(Ledger *ledger, const Record *record)
         return -1;
     }
 
+    /* id 為唯一流水號：拒絕與既有帳目重複的 id。 */
+    if (find_index(ledger, record->id) >= 0) {
+        return -1;
+    }
+
     if (ledger->count == ledger->capacity) {
         size_t new_capacity = (ledger->capacity == 0) ? 4 : ledger->capacity * 2;
         Record *items = realloc(ledger->items, new_capacity * sizeof(*items));
