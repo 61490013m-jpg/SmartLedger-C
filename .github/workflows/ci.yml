@@ -12,6 +12,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: 安裝 libcurl 開發標頭檔（ai_bridge.c 依賴）
+        run: sudo apt-get update && sudo apt-get install -y libcurl4-openssl-dev
+
       - name: 準備 config.h（fresh checkout 無此檔，自範本複製）
         run: cp include/config.example.h include/config.h
 
