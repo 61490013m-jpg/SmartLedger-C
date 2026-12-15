@@ -1,0 +1,12 @@
+# 編譯產物
+*.o
+*.exe
+*.a
+smartledger
+
+# 個人測試資料與機密設定（依 README 規範不得提交）
+data/records.csv
+include/config.h
+
+# 系統檔案
+.DS_Store
