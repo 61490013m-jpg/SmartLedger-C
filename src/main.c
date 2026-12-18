@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 #include <time.h>
 
 /* AI 財務健檢文字緩衝區大小 */
@@ -70,65 +71,97 @@ static void get_today(char *out, size_t size)
 /* 手動輸入與新增帳目                                                      */
 /* ---------------------------------------------------------------------- */
 
-/* 手動輸入一筆帳目（AI 解析失敗時的 fallback）。成功回傳 0，讀取失敗回傳 -1。 */
-static int manual_input_record(Record *rec)
+/*
+ * 手動輸入一筆帳目（AI 解析失敗或快速記帳時的輸入流程）。
+ * base 不為 NULL 時（修改帳目），各欄位以 base 的值為預設值，
+ * 直接按 Enter 即保留原值；base 為 NULL 時日期預設今天、類型預設支出。
+ * 成功回傳 0，讀取失敗（EOF）回傳 -1。
+ */
+static int manual_input_record(Record *rec, const Record *base)
 {
     char today[12];
+    RecordType default_type = (base != NULL) ? base->type : TYPE_EXPENSE;
+    double default_amount = (base != NULL) ? base->amount : 0.0;
+
     get_today(today, sizeof(today));
 
-    /* 日期：直接按 Enter 預設今天 */
+    /* 日期：空白取預設（修改時為原日期、新增時為今天） */
     for (;;) {
-        if (ui_read_line("日期（YYYY-MM-DD，直接按 Enter 取今天）：",
+        const char *date_default = (base != NULL) ? base->date : today;
+        if (ui_read_line("日期（YYYY-MM-DD，直接按 Enter 取預設）：",
                          rec->date, sizeof(rec->date)) != 0) {
             return -1;
         }
         if (rec->date[0] == '\0') {
-            snprintf(rec->date, sizeof(rec->date), "%s", today);
+            snprintf(rec->date, sizeof(rec->date), "%s", date_default);
             break;
         }
         if (is_valid_date(rec->date)) {
             break;
         }
         printf("日期格式有誤，請使用 YYYY-MM-DD。\n");
-    }
-
-    /* 類型：1 收入、0 支出 */
-    for (;;) {
-        int t;
-        int rc = ui_read_int("類型（1 收入、0 支出）：", &t);
-        if (rc == 0 && (t == TYPE_INCOME || t == TYPE_EXPENSE)) {
-            rec->type = (RecordType)t;
-            break;
-        }
-        if (rc != 0 && (feof(stdin) || ferror(stdin))) {
+        if (feof(stdin) || ferror(stdin)) {
             return -1;
         }
-        printf("輸入無效，請重新輸入。\n");
     }
 
-    /* 分類：必填 */
+    /* 類型：1 收入、0 支出；空白取預設 */
     for (;;) {
-        if (ui_read_line("分類：", rec->category, sizeof(rec->category)) != 0) {
+        char line[16];
+        printf("類型（1 收入、0 支出，空白＝%s）：",
+               default_type == TYPE_INCOME ? "收入" : "支出");
+        if (ui_read_line(NULL, line, sizeof(line)) != 0) {
             return -1;
         }
-        if (rec->category[0] != '\0') {
+        if (line[0] == '\0') {
+            rec->type = default_type;
             break;
         }
-        printf("分類不可空白。\n");
+        if (strcmp(line, "1") == 0) {
+            rec->type = TYPE_INCOME;
+            break;
+        }
+        if (strcmp(line, "0") == 0) {
+            rec->type = TYPE_EXPENSE;
+            break;
+        }
+        printf("輸入無效，請輸入 1（收入）或 0（支出）。\n");
+        if (feof(stdin) || ferror(stdin)) {
+            return -1;
+        }
     }
 
-    /* 金額：必須大於 0 */
+    /* 分類：快速選單（1-8 常見分類、0 自訂） */
+    if (ui_pick_category(rec->category, sizeof(rec->category)) != 0) {
+        return -1;
+    }
+
+    /* 金額：必須大於 0；空白取預設（修改時為原金額） */
     for (;;) {
-        double amount;
-        int rc = ui_read_double("金額：", &amount);
-        if (rc == 0 && amount > 0.0) {
-            rec->amount = amount;
-            break;
-        }
-        if (rc != 0 && (feof(stdin) || ferror(stdin))) {
+        char line[64];
+        char *end = NULL;
+        double value;
+        if (ui_read_line("金額：", line, sizeof(line)) != 0) {
             return -1;
+        }
+        if (line[0] == '\0') {
+            if (default_amount > 0.0) {
+                rec->amount = default_amount;
+                break;
+            }
+            printf("金額不可空白，請輸入大於 0 的數字。\n");
+            continue;
+        }
+        errno = 0;
+        value = strtod(line, &end);
+        if (errno == 0 && end != line && *end == '\0' && value > 0.0) {
+            rec->amount = value;
+            break;
         }
         printf("金額必須為大於 0 的數字。\n");
+        if (feof(stdin) || ferror(stdin)) {
+            return -1;
+        }
     }
 
     /* 備註：選填 */
@@ -138,12 +171,13 @@ static int manual_input_record(Record *rec)
     return 0;
 }
 
-/* 選單 1：新增帳目——先試 AI 自然語言解析，失敗退回手動輸入。 */
+/* 選單 1：新增帳目——先試 AI 自然語言解析，失敗退回手動輸入；入帳前預覽確認。 */
 static void handle_add(Ledger *ledger)
 {
     char text[512];
     ParsedRecord parsed;
     Record rec;
+    int ok;
 
     printf("\n-- 新增帳目 --\n");
     printf("可直接輸入自然語言（例：今天午餐花 120 元）。\n");
@@ -166,19 +200,27 @@ static void handle_add(Ledger *ledger)
         if (text[0] != '\0') {
             printf("改用手動輸入。\n");
         }
-        if (manual_input_record(&rec) != 0) {
+        if (manual_input_record(&rec, NULL) != 0) {
             return;
         }
+    }
+
+    ui_print_record_preview(rec.date, rec.type, rec.category,
+                            rec.amount, rec.note);
+    ok = ui_confirm("確認新增這筆帳目？", 1);
+    if (ok < 0) {
+        return; /* 輸入結束 */
+    }
+    if (ok == 0) {
+        printf("已取消新增。\n");
+        return;
     }
 
     if (ledger_add(ledger, &rec) != 0) {
         printf("新增失敗（記憶體配置失敗或 ID 重複）。\n");
         return;
     }
-    printf("已新增：ID=%d、%s、%s、%s、%.2f、%s\n",
-           rec.id, rec.date,
-           rec.type == TYPE_INCOME ? "收入" : "支出",
-           rec.category, rec.amount, rec.note);
+    printf("已新增：ID=%d 的帳目。\n", rec.id);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -224,12 +266,13 @@ static void handle_search(const Ledger *ledger)
     free(results);
 }
 
-/* 選單 3：修改帳目——依 ID 修改欄位（流水號保留原值）。 */
+/* 選單 3：修改帳目——先顯示原紀錄，各欄位以原值為預設（流水號保留）。 */
 static void handle_update(Ledger *ledger)
 {
     int id;
     const Record *old;
     Record updated;
+    int ok;
 
     if (ui_read_int("請輸入要修改的帳目 ID：", &id) != 0) {
         return;
@@ -241,14 +284,23 @@ static void handle_update(Ledger *ledger)
         return;
     }
 
-    printf("目前紀錄：ID=%d、%s、%s、%s、%.2f、%s\n",
-           old->id, old->date,
-           old->type == TYPE_INCOME ? "收入" : "支出",
-           old->category, old->amount, old->note);
+    ui_print_record_preview(old->date, old->type, old->category,
+                            old->amount, old->note);
 
     memset(&updated, 0, sizeof(updated));
     updated.id = id;
-    if (manual_input_record(&updated) != 0) {
+    if (manual_input_record(&updated, old) != 0) {
+        return;
+    }
+
+    ui_print_record_preview(updated.date, updated.type, updated.category,
+                            updated.amount, updated.note);
+    ok = ui_confirm("確認套用修改？", 1);
+    if (ok < 0) {
+        return; /* 輸入結束 */
+    }
+    if (ok == 0) {
+        printf("已取消修改。\n");
         return;
     }
 
@@ -259,25 +311,24 @@ static void handle_update(Ledger *ledger)
     printf("修改完成。\n");
 }
 
-/* 選單 4：刪除帳目——刪除前需確認。 */
+/* 選單 4：刪除帳目——先顯示該筆預覽，刪除前需確認（預設不刪除）。 */
 static void handle_delete(Ledger *ledger)
 {
     int id;
-    char confirm[8];
+    const Record *r;
 
     if (ui_read_int("請輸入要刪除的帳目 ID：", &id) != 0) {
         return;
     }
-    if (ledger_find_by_id(ledger, id) == NULL) {
+    r = ledger_find_by_id(ledger, id);
+    if (r == NULL) {
         printf("找不到 ID %d 的帳目。\n", id);
         return;
     }
 
-    if (ui_read_line("確定要刪除這筆帳目？（y/N）：",
-                     confirm, sizeof(confirm)) != 0) {
-        return;
-    }
-    if (confirm[0] != 'y' && confirm[0] != 'Y') {
+    ui_print_record_preview(r->date, r->type, r->category,
+                            r->amount, r->note);
+    if (ui_confirm("確定要刪除這筆帳目？", 0) != 1) {
         printf("已取消刪除。\n");
         return;
     }
@@ -323,22 +374,22 @@ static void handle_browse(Ledger *ledger)
     ui_print_records(ledger);
 }
 
-/* 選單 6：消費長條圖——先輸入本月預算（0 代表不設定）。 */
+/* 選單 6：消費長條圖——先輸入本月預算（直接按 Enter 或 0 代表不設定）。 */
 static void handle_chart(const Ledger *ledger)
 {
     double budget = 0.0;
 
     for (;;) {
         double value;
-        int rc = ui_read_double("請輸入本月預算（0 代表不設定）：", &value);
-        if (rc == 0) {
-            budget = (value > 0.0) ? value : 0.0;
-            break;
-        }
-        if (feof(stdin) || ferror(stdin)) {
+        if (ui_read_double_default("請輸入本月預算（直接按 Enter 不設定）：",
+                                   0.0, &value) != 0) {
             return;
         }
-        printf("輸入無效，請重新輸入。\n");
+        if (value >= 0.0) {
+            budget = value;
+            break;
+        }
+        printf("預算不可為負數。\n");
     }
 
     ui_print_category_chart(ledger, budget);
@@ -351,8 +402,6 @@ static void handle_advice(const Ledger *ledger)
     double total_income = 0.0;
     double total_expense = 0.0;
     size_t i;
-
-    printf("\n-- AI 財務健檢 --\n");
 
     if (ai_financial_advice(ledger, advice, sizeof(advice)) == 0) {
         ui_print_advice(advice);
@@ -368,15 +417,18 @@ static void handle_advice(const Ledger *ledger)
         }
     }
 
-    printf("[離線模式] 總收入：%.2f、總支出：%.2f、結餘：%.2f\n",
-           total_income, total_expense, total_income - total_expense);
-    if (total_expense > total_income) {
-        printf("[離線模式] 支出高於收入，請檢視是否有非必要開銷。\n");
-    } else if (total_income > 0.0) {
-        printf("[離線模式] 收入高於支出，請持續保持良好紀錄。\n");
+    if (ledger->count == 0) {
+        snprintf(advice, sizeof(advice), "尚無帳目紀錄，開始記帳後即可分析。");
+    } else if (total_expense > total_income) {
+        snprintf(advice, sizeof(advice),
+                 "總收入 %.2f、總支出 %.2f、結餘 %.2f。支出高於收入，請檢視是否有非必要開銷。",
+                 total_income, total_expense, total_income - total_expense);
     } else {
-        printf("[離線模式] 尚無帳目紀錄，開始記帳後即可分析。\n");
+        snprintf(advice, sizeof(advice),
+                 "總收入 %.2f、總支出 %.2f、結餘 %.2f。收入高於支出，請持續保持良好紀錄。",
+                 total_income, total_expense, total_income - total_expense);
     }
+    ui_print_advice(advice);
 }
 
 /* ---------------------------------------------------------------------- */
@@ -390,17 +442,16 @@ int main(void)
 
     ledger_init(&ledger);
 
-    /* 開機載入 records.csv；首次不存在時以 sample.csv _seed。 */
+    /* 開機載入 records.csv；首次不存在時以 sample.csv 種子。 */
     if (ledger_load_csv(&ledger, RECORDS_CSV) != 0) {
         if (ledger_load_csv(&ledger, SAMPLE_CSV) != 0) {
-            printf("[main] 警告：無法讀取資料檔，以空帳本啟動。\n");
-        } else {
-            printf("[main] 未找到 %s，已以 %s 種子資料（%zu 筆）啟動。\n",
-                   RECORDS_CSV, SAMPLE_CSV, ledger.count);
+            printf("警告：無法讀取資料檔，以空帳本啟動。\n");
         }
-    } else {
-        printf("[main] 已載入 %zu 筆帳目。\n", ledger.count);
+        /* 種子載入成功時由儀表板呈現，不額外印過渡訊息 */
     }
+
+    ui_print_banner();
+    ui_print_dashboard(&ledger);
 
     while (running) {
         int choice = 0;
@@ -410,7 +461,7 @@ int main(void)
             if (feof(stdin) || ferror(stdin)) {
                 break; /* 輸入結束（EOF）：正常離開 */
             }
-            printf("[main] 輸入無效，請重新選擇。\n");
+            printf("無效選項，請重新輸入。\n");
             continue;
         }
 
@@ -440,15 +491,21 @@ int main(void)
             handle_advice(&ledger);
             break;
         default:
-            printf("[main] 無效選項，請重新輸入。\n");
+            printf("無效選項，請重新輸入。\n");
             break;
+        }
+
+        /* 異動後重新整理總覽，確保畫面數據為最新 */
+        if (choice != 0) {
+            ui_print_dashboard(&ledger);
         }
     }
 
     /* 結束時存回 records.csv 並釋放資源。 */
     if (ledger_save_csv(&ledger, RECORDS_CSV) != 0) {
-        fprintf(stderr, "[main] 無法儲存 %s。\n", RECORDS_CSV);
+        fprintf(stderr, "無法儲存 %s。\n", RECORDS_CSV);
     }
     ledger_free(&ledger);
+    printf("\n資料已儲存至 %s，再見！\n", RECORDS_CSV);
     return 0;
 }
