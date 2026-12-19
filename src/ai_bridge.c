@@ -117,15 +117,17 @@ static int ai_post_chat(const char *prompt, char *response, size_t response_size
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_PROXY, "");
 
-    /* 若設定 API 金鑰，加入 Bearer 驗證標頭（OpenAI 相容 API 慣例） */
+    /* OpenAI 相容 API 慣例：JSON 請求必須附 Content-Type；
+     * 若設定 API 金鑰，另加 Bearer 驗證標頭 */
+    headers = curl_slist_append(headers, "Content-Type: application/json");
     if (AI_API_KEY[0] != '\0') {
         char auth[512];
 
         snprintf(auth, sizeof(auth), "Authorization: Bearer %s", AI_API_KEY);
-        headers = curl_slist_append(NULL, auth);
-        if (headers != NULL) {
-            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-        }
+        headers = curl_slist_append(headers, auth);
+    }
+    if (headers != NULL) {
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     }
 
     res = curl_easy_perform(curl);
