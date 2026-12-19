@@ -13,7 +13,11 @@ SmartLedger-C Web 前端伺服器。
 import csv
 import json
 import os
+import re
 import sys
+import urllib.error
+import urllib.request
+from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -31,6 +35,11 @@ DEFAULT_CATEGORIES = ["飲食", "交通", "娛樂", "居住", "醫療", "購物"
 # 與 C 版共用的自訂分類檔（data/categories.txt，一行一個分類）
 CATEGORIES_PATH = os.path.join(DATA_DIR, "categories.txt")
 MAX_CATEGORIES = 32
+
+# AI 設定檔：優先順序 環境變數 > web/ai_config.json（已 gitignore）> include/config.h（已 gitignore）
+AI_CONFIG_JSON = os.path.join(WEB_DIR, "ai_config.json")
+C_CONFIG_H = os.path.join(BASE_DIR, "include", "config.h")
+AI_TIMEOUT_DEFAULT = 60  # 推理模型需較長等待，與 C 版 config.h 的 60L 一致
 
 
 # ----------------------------------------------------------------------
@@ -186,6 +195,197 @@ def build_report(records, categories):
 
 
 # ----------------------------------------------------------------------
+# AI 自然語言記帳（與 C 版 ai_bridge.c 相同策略：prompt → JSON → 驗證）
+# ----------------------------------------------------------------------
+
+AI_PROMPT_TEMPLATE = (
+    "將以下記帳陳述轉換為單一 JSON 物件，僅回傳 JSON（無解釋、無代碼圍欄）。\n"
+    "格式：{\"date\":\"YYYY-MM-DD\",\"type\":\"expense 或 income\","
+    "\"category\":\"分類\",\"amount\":數字,\"note\":\"備註\"}\n"
+    "今日日期：%s。陳述：%s"
+)
+
+
+def load_ai_config():
+    """讀取 AI 設定（端點、模型、金鑰、逾時）。
+
+    優先順序：環境變數 > web/ai_config.json > include/config.h。
+    兩個檔案都已在 .gitignore 內，金鑰不會進版本庫。
+    """
+    cfg = {
+        "base_url": os.environ.get("AI_API_BASE_URL", "").strip(),
+        "model": os.environ.get("AI_MODEL_NAME", "").strip() or "local-model",
+        "api_key": os.environ.get("AI_API_KEY", "").strip(),
+        "timeout": AI_TIMEOUT_DEFAULT,
+    }
+
+    if os.path.isfile(AI_CONFIG_JSON):
+        try:
+            with open(AI_CONFIG_JSON, "r", encoding="utf-8") as f:
+                j = json.load(f)
+            if isinstance(j, dict):
+                cfg["base_url"] = str(j.get("base_url") or cfg["base_url"]).strip()
+                cfg["model"] = str(j.get("model") or cfg["model"]).strip()
+                cfg["api_key"] = str(j.get("api_key") or cfg["api_key"]).strip()
+                cfg["timeout"] = int(j.get("timeout_seconds", AI_TIMEOUT_DEFAULT))
+        except (json.JSONDecodeError, OSError, ValueError, TypeError):
+            pass  # 設定檔損壞時不中斷，退回其來源
+
+    if not cfg["base_url"] and os.path.isfile(C_CONFIG_H):
+        try:
+            with open(C_CONFIG_H, "r", encoding="utf-8") as f:
+                text = f.read()
+            m = re.search(r'#define\s+AI_API_BASE_URL\s+"([^"]*)"', text)
+            if m:
+                cfg["base_url"] = m.group(1).strip()
+            m = re.search(r'#define\s+AI_MODEL_NAME\s+"([^"]*)"', text)
+            if m:
+                cfg["model"] = m.group(1).strip()
+            m = re.search(r'#define\s+AI_API_KEY\s+"([^"]*)"', text)
+            if m:
+                cfg["api_key"] = m.group(1).strip()
+            m = re.search(r"#define\s+AI_TIMEOUT_SECONDS\s+(\d+)", text)
+            if m:
+                cfg["timeout"] = int(m.group(1))
+        except OSError:
+            pass
+
+    return cfg
+
+
+def ai_extract_json_object(raw):
+    """從模型回應取出第一個完整 JSON 物件（容忍 ```json 代碼圍欄與前後廢文）。"""
+    start = raw.find("{")
+    end = raw.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        return json.loads(raw[start:end + 1])
+    except json.JSONDecodeError:
+        return None
+
+
+def ai_validate_date(s):
+    """驗證 YYYY-MM-DD 且為合法日曆日期；合法回傳標準化字串，否則 None。"""
+    m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", s.strip())
+    if not m:
+        return None
+    y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    try:
+        date(y, mo, d)  # day-of-month must be in range for (year, month)
+    except ValueError:
+        return None
+    return "%04d-%02d-%02d" % (y, mo, d)
+
+
+def ai_get_type(value):
+    """模型回傳的類型轉 0/1（支出/收入）；無法辨識回傳 -1。"""
+    if isinstance(value, bool):
+        return -1
+    if isinstance(value, (int, float)):
+        iv = int(value)
+        if iv == 0:
+            return 0
+        if iv == 1:
+            return 1
+        return -1
+    if isinstance(value, str):
+        s = value.strip().lower()
+        if s in ("income", "收入"):
+            return 1
+        if s in ("expense", "支出"):
+            return 0
+    return -1
+
+
+def handle_ai_parse(post):
+    """處理 /api/ai-parse：把自然語言陳述送給本地模型解析成一筆帳目。
+
+    任何失敗（未設定、連線逾時、格式異常）都回傳 {"ok": False, "error": ...}，
+    由前端提示使用者改用手動輸入，程式本身不崩潰。
+    """
+    text = post.get("text", "")
+    if not isinstance(text, str) or not text.strip():
+        return {"ok": False, "error": "請輸入要解析的記帳陳述。"}
+    text = text.strip()[:512]
+
+    cfg = load_ai_config()
+    if not cfg["base_url"]:
+        return {"ok": False, "error": (
+            "AI 服務未設定：找不到 web/ai_config.json 或 include/config.h，"
+            "請改用手動輸入。")}
+
+    prompt = AI_PROMPT_TEMPLATE % (date.today().isoformat(), text)
+    payload = json.dumps({
+        "model": cfg["model"],
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.0,
+    }).encode("utf-8")
+
+    headers = {
+        "Content-Type": "application/json",
+        # 部分反向代理（Cloudflare 1010）會封鎖 Python-urllib 預設 UA，需附正常 UA
+        "User-Agent": "SmartLedger-C-Web/1.0",
+    }
+    if cfg["api_key"]:
+        headers["Authorization"] = "Bearer " + cfg["api_key"]
+
+    req = urllib.request.Request(
+        cfg["base_url"], data=payload, headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.URLError as e:
+        return {"ok": False, "error": f"AI 服務連線失敗（{e.reason}），請改用手動輸入。"}
+    except OSError:
+        return {"ok": False, "error": "AI 服務連線逾時或中斷，請改用手動輸入。"}
+
+    try:
+        body = json.loads(raw)
+    except json.JSONDecodeError:
+        return {"ok": False, "error": "AI 回傳格式異常，請改用手動輸入。"}
+
+    try:
+        content = body["choices"][0]["message"]["content"]
+    except (KeyError, IndexError, TypeError):
+        content = ""
+    if not isinstance(content, str) or not content.strip():
+        return {"ok": False, "error": "AI 未回傳內容，請改用手動輸入。"}
+
+    obj = ai_extract_json_object(content)
+    if obj is None:
+        return {"ok": False, "error": "AI 回傳非 JSON 格式，請改用手動輸入。"}
+
+    rec_date = ai_validate_date(str(obj.get("date", "")))
+    if rec_date is None:
+        return {"ok": False, "error": "AI 回傳日期無效，請改用手動輸入。"}
+
+    rec_type = ai_get_type(obj.get("type"))
+    if rec_type < 0:
+        return {"ok": False, "error": "AI 回傳收支類型無法辨識，請改用手動輸入。"}
+
+    category = str(obj.get("category", "")).strip()[:32]
+    if not category:
+        return {"ok": False, "error": "AI 回傳分類為空，請改用手動輸入。"}
+
+    try:
+        amount = float(obj.get("amount"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "AI 回傳金額格式錯誤，請改用手動輸入。"}
+    if amount <= 0.0 or amount >= 1e15:
+        return {"ok": False, "error": "AI 回傳金額超出範圍，請改用手動輸入。"}
+
+    note = str(obj.get("note", "")).strip()[:128]
+    return {"ok": True, "record": {
+        "date": rec_date,
+        "type": "income" if rec_type == 1 else "expense",
+        "category": category,
+        "amount": amount,
+        "note": note,
+    }}
+
+
+# ----------------------------------------------------------------------
 # HTTP 請求處理
 # ----------------------------------------------------------------------
 
@@ -298,6 +498,14 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/categories":
             self._handle_categories_post()
+            return
+
+        if parsed.path == "/api/ai-parse":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            self._send_json(handle_ai_parse(data))
             return
 
         if parsed.path != "/api/records":

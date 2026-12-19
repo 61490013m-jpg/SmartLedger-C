@@ -170,6 +170,16 @@
                 <button class="btn-close" id="btn-modal-close">×</button>
             </div>
             <form id="record-form">
+                <!-- AI 智能記帳：輸入自然語言，自動填入下方表單 -->
+                <div class="ai-box">
+                    <label for="ai-input">✨ AI 智能記帳</label>
+                    <div class="ai-row">
+                        <input type="text" id="ai-input" maxlength="200"
+                               placeholder="例：今天晚餐花 350 元吃火鍋">
+                        <button type="button" class="btn btn-primary" id="btn-ai-parse">AI 解析</button>
+                    </div>
+                    <p class="ai-status" id="ai-status"></p>
+                </div>
                 <input type="hidden" id="form-id">
                 <div class="form-group">
                     <label>日期</label>
