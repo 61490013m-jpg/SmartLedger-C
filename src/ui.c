@@ -529,7 +529,14 @@ void ui_print_menu(void)
     printf("\n");
     printf("  7) ");
     ui_pad_right("AI 財務健檢", 14);
-    printf(" 0) ");
+    printf(" 8) ");
+    ui_pad_right("月度統計", 14);
+    printf(" 9) ");
+    ui_pad_right("匯出報表", 14);
+    printf("\n");
+    printf("  10) ");
+    ui_pad_right("分類管理", 14);
+    printf("  0) ");
     ui_pad_right("離開並儲存", 14);
     printf("\n");
 }
@@ -538,38 +545,27 @@ void ui_print_menu(void)
 /* 分類快速選單與帳目表格                                                   */
 /* ====================================================================== */
 
-static const char *const k_quick_categories[] = {
-    "飲食", "交通", "娛樂", "居住",
-    "醫療", "購物", "薪資", "其他"
-};
-#define UI_QUICK_CATEGORY_COUNT 8
-
-int ui_pick_category(char *out, size_t size)
+int ui_pick_category(const char *const *categories, size_t count,
+                     char *out, size_t size)
 {
     int choice;
+    size_t i;
 
     if (out == NULL || size == 0) {
         return -1;
     }
+    if (categories == NULL) {
+        count = 0;
+    }
 
-    printf("  1) ");
-    ui_pad_right(k_quick_categories[0], 8);
-    printf(" 2) ");
-    ui_pad_right(k_quick_categories[1], 8);
-    printf(" 3) ");
-    ui_pad_right(k_quick_categories[2], 8);
-    printf(" 4) ");
-    ui_pad_right(k_quick_categories[3], 8);
-    printf("\n");
-    printf("  5) ");
-    ui_pad_right(k_quick_categories[4], 8);
-    printf(" 6) ");
-    ui_pad_right(k_quick_categories[5], 8);
-    printf(" 7) ");
-    ui_pad_right(k_quick_categories[6], 8);
-    printf(" 8) ");
-    ui_pad_right(k_quick_categories[7], 8);
-    printf("\n");
+    /* 每列顯示 4 個分類，編號 1..count；0 保留給自訂分類 */
+    for (i = 0; i < count; i++) {
+        printf(" %2zu) ", i + 1);
+        ui_pad_right(categories[i], 10);
+        if ((i + 1) % 4 == 0 || i + 1 == count) {
+            printf("\n");
+        }
+    }
     printf("  0) 自訂分類\n");
 
     for (;;) {
@@ -577,12 +573,12 @@ int ui_pick_category(char *out, size_t size)
             if (feof(stdin) || ferror(stdin)) {
                 return -1;
             }
-            printf("%s  輸入無效，請選擇 0-8。%s\n",
+            printf("%s  輸入無效，請重新選擇。%s\n",
                    ui_c(UI_COLOR_YELLOW), ui_c(UI_COLOR_RESET));
             continue;
         }
-        if (choice >= 1 && choice <= UI_QUICK_CATEGORY_COUNT) {
-            snprintf(out, size, "%s", k_quick_categories[choice - 1]);
+        if (choice >= 1 && (size_t)choice <= count) {
+            snprintf(out, size, "%s", categories[choice - 1]);
             return 0;
         }
         if (choice == 0) {
@@ -599,8 +595,8 @@ int ui_pick_category(char *out, size_t size)
                 }
             }
         }
-        printf("%s  輸入無效，請選擇 0-8。%s\n",
-               ui_c(UI_COLOR_YELLOW), ui_c(UI_COLOR_RESET));
+        printf("%s  輸入無效，請選擇 0-%zu。%s\n",
+               ui_c(UI_COLOR_YELLOW), count, ui_c(UI_COLOR_RESET));
     }
 }
 
@@ -798,6 +794,66 @@ void ui_print_advice(const char *advice)
     printf("%s── AI 財務健檢 ─────────────────────────────────%s\n",
            ui_c(UI_COLOR_DIM), ui_c(UI_COLOR_RESET));
     printf("%s\n", advice);
+}
+
+void ui_print_monthly_stats(const MonthlyStat *stats, size_t count)
+{
+    size_t i;
+
+    if (stats == NULL || count == 0) {
+        printf("（尚無資料可統計）\n");
+        return;
+    }
+
+    printf("%s── 月度統計 ────────────────────────────────────%s\n",
+           ui_c(UI_COLOR_DIM), ui_c(UI_COLOR_RESET));
+    printf("  ");
+    ui_pad_right("月份", 10);
+    ui_pad_left("收入", 14);
+    ui_pad_left("支出", 14);
+    ui_pad_left("結餘", 14);
+    printf("\n");
+    printf("%s  ", ui_c(UI_COLOR_DIM));
+    ui_pad_right("----------", 10);
+    ui_pad_left("--------------", 14);
+    ui_pad_left("--------------", 14);
+    ui_pad_left("--------------", 14);
+    printf("%s\n", ui_c(UI_COLOR_RESET));
+
+    for (i = 0; i < count; i++) {
+        char income[96];
+        char expense[96];
+        char balance[96];
+
+        ui_format_amount(stats[i].income, income, sizeof(income));
+        ui_format_amount(stats[i].expense, expense, sizeof(expense));
+        ui_format_amount(stats[i].income - stats[i].expense,
+                         balance, sizeof(balance));
+
+        printf("  ");
+        ui_pad_right(stats[i].month, 10);
+        printf("%s", ui_c(UI_COLOR_GREEN));
+        ui_pad_left(income, 14);
+        printf("%s", ui_c(UI_COLOR_RED));
+        ui_pad_left(expense, 14);
+        printf("%s", ui_c(UI_COLOR_RESET));
+        ui_pad_left(balance, 14);
+        printf("\n");
+    }
+}
+
+void ui_print_categories(const char *const *categories, size_t count)
+{
+    size_t i;
+
+    if (categories == NULL || count == 0) {
+        printf("  （目前沒有分類）\n");
+        return;
+    }
+
+    for (i = 0; i < count; i++) {
+        printf("  %2zu) %s\n", i + 1, categories[i]);
+    }
 }
 
 void ui_print_record_preview(const char *date, int type,

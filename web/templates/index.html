@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SmartLedger-C 記帳本</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+    <div class="container">
+        <!-- 標題列 -->
+        <header>
+            <h1>📒 SmartLedger-C</h1>
+            <p class="subtitle">智慧記帳本・Web 版</p>
+            <div class="refresh-bar">
+                <span id="refresh-status" class="refresh-status">⏸ 自動更新：關閉</span>
+                <button id="btn-auto-refresh" class="btn btn-small">開啟自動更新</button>
+                <button id="btn-refresh-now" class="btn btn-small">↻ 立即更新</button>
+            </div>
+        </header>
+
+        <!-- 總覽卡片 -->
+        <section class="dashboard">
+            <div class="card income">
+                <div class="card-label">總收入</div>
+                <div class="card-value" id="total-income">NT$ 0</div>
+            </div>
+            <div class="card expense">
+                <div class="card-label">總支出</div>
+                <div class="card-value" id="total-expense">NT$ 0</div>
+            </div>
+            <div class="card balance">
+                <div class="card-label">結餘</div>
+                <div class="card-value" id="balance">NT$ 0</div>
+            </div>
+            <div class="card count">
+                <div class="card-label">帳目筆數</div>
+                <div class="card-value" id="record-count">0</div>
+            </div>
+        </section>
+
+        <!-- 分頁導覽 -->
+        <nav class="tabs" id="tabs">
+            <button class="tab active" data-tab="overview">📋 帳目總覽</button>
+            <button class="tab" data-tab="monthly">📅 月度統計</button>
+            <button class="tab" data-tab="categories">🏷️ 分類管理</button>
+            <button class="tab" data-tab="report">📄 報表匯出</button>
+        </nav>
+
+        <!-- 分頁一：總覽（帳目列表＋圖表） -->
+        <div class="tab-page" id="page-overview">
+        <!-- 主要內容區 -->
+        <main>
+            <!-- 左側：帳目列表 -->
+            <section class="panel records-panel">
+                <div class="panel-header">
+                    <h2>帳目列表</h2>
+                    <div class="panel-actions">
+                        <input type="text" id="search-input" placeholder="搜尋關鍵字...">
+                        <button id="btn-add" class="btn btn-primary">＋ 新增</button>
+                    </div>
+                </div>
+                <div class="table-wrapper">
+                    <table id="records-table">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>日期</th>
+                                <th>類型</th>
+                                <th>分類</th>
+                                <th>金額</th>
+                                <th>備註</th>
+                                <th>操作</th>
+                            </tr>
+                        </thead>
+                        <tbody id="records-body">
+                            <!-- 由 JS 動態填入 -->
+                        </tbody>
+                    </table>
+                </div>
+                <div class="empty-state" id="empty-state" style="display:none;">
+                    目前沒有帳目紀錄，點擊「＋ 新增」開始記帳。
+                </div>
+            </section>
+
+            <!-- 右側：圖表 -->
+            <section class="panel chart-panel">
+                <div class="panel-header">
+                    <h2>分類支出佔比</h2>
+                    <div class="panel-actions">
+                        <label>本月預算：
+                            <input type="number" id="budget-input" placeholder="不設定" min="0">
+                        </label>
+                    </div>
+                </div>
+                <div class="chart-container">
+                    <canvas id="category-chart"></canvas>
+                </div>
+                <div class="budget-warning" id="budget-warning" style="display:none;"></div>
+            </section>
+        </main>
+        </div><!-- /page-overview -->
+
+        <!-- 分頁二：月度統計 -->
+        <div class="tab-page" id="page-monthly" style="display:none;">
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>月度統計</h2>
+                </div>
+                <div class="table-wrapper">
+                    <table id="monthly-table">
+                        <thead>
+                            <tr>
+                                <th>月份</th>
+                                <th>收入</th>
+                                <th>支出</th>
+                                <th>結餘</th>
+                            </tr>
+                        </thead>
+                        <tbody id="monthly-body">
+                            <!-- 由 JS 動態填入 -->
+                        </tbody>
+                    </table>
+                </div>
+                <div class="empty-state" id="monthly-empty" style="display:none;">
+                    尚無帳目資料，無法計算月度統計。
+                </div>
+            </section>
+        </div><!-- /page-monthly -->
+
+        <!-- 分頁三：分類管理 -->
+        <div class="tab-page" id="page-categories" style="display:none;">
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>分類管理</h2>
+                </div>
+                <p class="hint">分類與 C 版共用 <code>data/categories.txt</code>，兩邊互通。至少須保留一個分類。</p>
+                <form id="category-form" class="category-form">
+                    <input type="text" id="category-name" maxlength="31" placeholder="新分類名稱（例：旅行）" required>
+                    <button type="submit" class="btn btn-primary">＋ 新增分類</button>
+                    <button type="button" class="btn" id="btn-reset-categories">重設為預設</button>
+                </form>
+                <ul class="category-list" id="category-list">
+                    <!-- 由 JS 動態填入 -->
+                </ul>
+            </section>
+        </div><!-- /page-categories -->
+
+        <!-- 分頁四：報表匯出 -->
+        <div class="tab-page" id="page-report" style="display:none;">
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>報表匯出</h2>
+                    <div class="panel-actions">
+                        <button id="btn-export-report" class="btn btn-primary">⬇ 匯出報表</button>
+                    </div>
+                </div>
+                <p class="hint">點擊「匯出報表」會彙整總覽、月度統計與分類支出，同步寫入 <code>data/report.txt</code>（與 C 版相同路徑）。</p>
+                <pre class="report-preview" id="report-preview">尚未匯出。點「匯出報表」產生報表預覽。</pre>
+            </section>
+        </div><!-- /page-report -->
+    </div>
+
+    <!-- 新增/編輯 帳目的 Modal -->
+    <div class="modal" id="record-modal" style="display:none;">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 id="modal-title">新增帳目</h3>
+                <button class="btn-close" id="btn-modal-close">×</button>
+            </div>
+            <form id="record-form">
+                <input type="hidden" id="form-id">
+                <div class="form-group">
+                    <label>日期</label>
+                    <input type="date" id="form-date" required>
+                </div>
+                <div class="form-group">
+                    <label>類型</label>
+                    <div class="radio-group">
+                        <label><input type="radio" name="form-type" value="0" checked> 支出</label>
+                        <label><input type="radio" name="form-type" value="1"> 收入</label>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>分類</label>
+                    <select id="form-category">
+                        <option value="飲食">飲食</option>
+                        <option value="交通">交通</option>
+                        <option value="娛樂">娛樂</option>
+                        <option value="居住">居住</option>
+                        <option value="醫療">醫療</option>
+                        <option value="購物">購物</option>
+                        <option value="薪資">薪資</option>
+                        <option value="其他">其他</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>金額</label>
+                    <input type="number" id="form-amount" step="0.01" min="0.01" required>
+                </div>
+                <div class="form-group">
+                    <label>備註（選填）</label>
+                    <input type="text" id="form-note" maxlength="128">
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn" id="btn-cancel">取消</button>
+                    <button type="submit" class="btn btn-primary">儲存</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>
