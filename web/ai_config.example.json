@@ -1,0 +1,7 @@
+{
+    "_comment": "Web 版 AI 智能記帳設定範本。使用方式：cp web/ai_config.example.json web/ai_config.json，然後填入實際值。web/ai_config.json 已列入 .gitignore，請勿提交。若未建立此檔，伺服器會自動改用 include/config.h 的設定（C 版共用）。",
+    "base_url": "http://127.0.0.1:8080/v1/chat/completions",
+    "model": "local-model",
+    "api_key": "",
+    "timeout_seconds": 60
+}
