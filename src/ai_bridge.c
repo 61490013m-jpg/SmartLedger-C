@@ -10,6 +10,11 @@
 #include <stdarg.h>
 #include <time.h>
 
+/* 相容舊版 config.h：未定義 API 金鑰時視為不使用驗證（本機模型預設） */
+#ifndef AI_API_KEY
+#define AI_API_KEY ""
+#endif
+
 #define AI_RESPONSE_BUF_SIZE 16384
 #define AI_PROMPT_BUF_SIZE   4096
 
@@ -47,6 +52,7 @@ static int ai_post_chat(const char *prompt, char *response, size_t response_size
 {
     CURL *curl = NULL;
     CURLcode res;
+    struct curl_slist *headers = NULL;
     cJSON *req = NULL;
     cJSON *messages = NULL;
     cJSON *msg = NULL;
@@ -111,6 +117,17 @@ static int ai_post_chat(const char *prompt, char *response, size_t response_size
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(curl, CURLOPT_PROXY, "");
 
+    /* 若設定 API 金鑰，加入 Bearer 驗證標頭（OpenAI 相容 API 慣例） */
+    if (AI_API_KEY[0] != '\0') {
+        char auth[512];
+
+        snprintf(auth, sizeof(auth), "Authorization: Bearer %s", AI_API_KEY);
+        headers = curl_slist_append(NULL, auth);
+        if (headers != NULL) {
+            curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        }
+    }
+
     res = curl_easy_perform(curl);
 
     if (res == CURLE_OK) {
@@ -121,6 +138,7 @@ static int ai_post_chat(const char *prompt, char *response, size_t response_size
     }
 
     curl_easy_cleanup(curl);
+    curl_slist_free_all(headers);
     free(body);
 
     return (res == CURLE_OK) ? 0 : -1;
