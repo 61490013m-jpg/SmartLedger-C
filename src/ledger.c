@@ -631,7 +631,8 @@ size_t ledger_load_categories(const char *path, char categories[][32],
         if (len == 0) {
             continue;
         }
-        snprintf(categories[count], 32, "%s", s);
+        /* %.31s：明確限制最多寫入 31 字元，避免 GCC -Wformat-truncation 警告 */
+        snprintf(categories[count], 32, "%.31s", s);
         count++;
     }
 
