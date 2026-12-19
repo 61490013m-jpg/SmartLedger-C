@@ -22,13 +22,18 @@ int ui_read_double_default(const char *prompt, double fallback, double *out);
    回傳 1（是）、0（否）、-1（EOF） */
 int ui_confirm(const char *prompt, int default_yes);
 
-/* 分類快速選單（1-8 常見分類、0 自訂）；成功回傳 0，EOF 回傳 -1 */
-int ui_pick_category(char *out, size_t size);
+/* 分類快速選單（依傳入的分類清單編號、0 自訂）；成功回傳 0，EOF 回傳 -1 */
+int ui_pick_category(const char *const *categories, size_t count,
+                     char *out, size_t size);
 
 /* ---- 顯示 ---- */
 void ui_print_records(const Ledger *ledger);
 void ui_print_category_chart(const Ledger *ledger, double budget);
 void ui_print_advice(const char *advice);
+/* 月度統計表（月份、收入、支出、結餘） */
+void ui_print_monthly_stats(const MonthlyStat *stats, size_t count);
+/* 分類清單（含編號，供分類管理選單顯示） */
+void ui_print_categories(const char *const *categories, size_t count);
 /* 單筆紀錄預覽（快速記帳確認用） */
 void ui_print_record_preview(const char *date, int type,
                              const char *category, double amount,

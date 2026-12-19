@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 /* ---------------------------------------------------------------------- */
 /* 內部輔助函式                                                            */
@@ -398,6 +399,263 @@ int ledger_save_csv(const Ledger *ledger, const char *path)
         fprintf(fp, "%.2f,", r->amount);
         csv_write_field(fp, r->note);
         fputc('\n', fp);
+    }
+
+    fclose(fp);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* 月度統計                                                                */
+/* ---------------------------------------------------------------------- */
+
+/* 月份字串（YYYY-MM）直接(strcmp)即為時序比較。 */
+static int cmp_month_asc(const void *a, const void *b)
+{
+    const MonthlyStat *ma = (const MonthlyStat *)a;
+    const MonthlyStat *mb = (const MonthlyStat *)b;
+    return strcmp(ma->month, mb->month);
+}
+
+size_t ledger_monthly_stats(const Ledger *ledger, MonthlyStat *out,
+                            size_t out_capacity)
+{
+    size_t months = 0;
+    size_t i;
+
+    if (ledger == NULL || out == NULL || out_capacity == 0) {
+        return 0;
+    }
+
+    for (i = 0; i < ledger->count; i++) {
+        const Record *r = &ledger->items[i];
+        size_t m;
+        int found = 0;
+
+        /* 日期不足 7 字元（非 YYYY-MM-DD）者不納入統計 */
+        if (strlen(r->date) < 7) {
+            continue;
+        }
+
+        for (m = 0; m < months; m++) {
+            if (strncmp(out[m].month, r->date, 7) == 0) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found) {
+            if (months >= out_capacity) {
+                continue; /* 輸出緩衝已滿，忽略後續月份 */
+            }
+            memcpy(out[months].month, r->date, 7);
+            out[months].month[7] = '\0';
+            out[months].income = 0.0;
+            out[months].expense = 0.0;
+            m = months;
+            months++;
+        }
+
+        if (r->type == TYPE_INCOME) {
+            out[m].income += r->amount;
+        } else {
+            out[m].expense += r->amount;
+        }
+    }
+
+    qsort(out, months, sizeof(MonthlyStat), cmp_month_asc);
+    return months;
+}
+
+/* ---------------------------------------------------------------------- */
+/* 報表匯出                                                                */
+/* ---------------------------------------------------------------------- */
+
+int ledger_export_report(const Ledger *ledger, const char *path)
+{
+    FILE *fp;
+    size_t i;
+    double total_income = 0.0;
+    double total_expense = 0.0;
+    MonthlyStat *monthly;
+    size_t month_count;
+    time_t now = time(NULL);
+    struct tm *tm_info = localtime(&now);
+    char timestamp[32];
+
+    if (ledger == NULL || path == NULL) {
+        return -1;
+    }
+
+    fp = fopen(path, "w");
+    if (fp == NULL) {
+        return -1;
+    }
+
+    if (tm_info != NULL && strftime(timestamp, sizeof(timestamp),
+                                    "%Y-%m-%d %H:%M:%S", tm_info) > 0) {
+        /* 成功取得時間戳記 */
+    } else {
+        strcpy(timestamp, "unknown");
+    }
+
+    for (i = 0; i < ledger->count; i++) {
+        if (ledger->items[i].type == TYPE_INCOME) {
+            total_income += ledger->items[i].amount;
+        } else {
+            total_expense += ledger->items[i].amount;
+        }
+    }
+
+    fprintf(fp, "========================================\n");
+    fprintf(fp, "  SmartLedger-C 記帳報表\n");
+    fprintf(fp, "========================================\n");
+    fprintf(fp, "產生時間：%s\n", timestamp);
+    fprintf(fp, "\n");
+
+    fprintf(fp, "【總覽】\n");
+    fprintf(fp, "總收入：%.2f\n", total_income);
+    fprintf(fp, "總支出：%.2f\n", total_expense);
+    fprintf(fp, "結　餘：%.2f\n", total_income - total_expense);
+    fprintf(fp, "帳目筆數：%zu\n", ledger->count);
+    fprintf(fp, "\n");
+
+    /* 月度統計 */
+    month_count = (ledger->count > 0) ? ledger->count : 1;
+    monthly = malloc(month_count * sizeof(*monthly));
+    if (monthly != NULL) {
+        size_t months = ledger_monthly_stats(ledger, monthly, month_count);
+        size_t m;
+
+        fprintf(fp, "【月度統計】\n");
+        if (months == 0) {
+            fprintf(fp, "（尚無資料）\n");
+        }
+        for (m = 0; m < months; m++) {
+            fprintf(fp, "%s　收入 %.2f　支出 %.2f　結餘 %.2f\n",
+                    monthly[m].month, monthly[m].income,
+                    monthly[m].expense,
+                    monthly[m].income - monthly[m].expense);
+        }
+        fprintf(fp, "\n");
+        free(monthly);
+    }
+
+    /* 分類支出明細：以唯一分類彙整（帳目數量有限，線性搜尋即可） */
+    {
+        char names[256][32];
+        double totals[256];
+        size_t cat_count = 0;
+        size_t c;
+
+        for (i = 0; i < ledger->count && cat_count < 256; i++) {
+            const Record *r = &ledger->items[i];
+            size_t j;
+            int found = 0;
+
+            if (r->type == TYPE_INCOME) {
+                continue; /* 僅統計支出 */
+            }
+            for (j = 0; j < cat_count; j++) {
+                if (strcmp(names[j], r->category) == 0) {
+                    totals[j] += r->amount;
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) {
+                snprintf(names[cat_count], 32, "%s", r->category);
+                totals[cat_count] = r->amount;
+                cat_count++;
+            }
+        }
+
+        fprintf(fp, "【分類支出】\n");
+        if (total_expense > 0.0) {
+            for (c = 0; c < cat_count; c++) {
+                fprintf(fp, "%s：%.2f（%.1f%%）\n", names[c], totals[c],
+                        totals[c] / total_expense * 100.0);
+            }
+        } else {
+            fprintf(fp, "（尚無支出資料）\n");
+        }
+        fprintf(fp, "\n");
+    }
+
+    /* 完整帳目明細 */
+    fprintf(fp, "【帳目明細】\n");
+    fprintf(fp, "ID,日期,類型,分類,金額,備註\n");
+    for (i = 0; i < ledger->count; i++) {
+        const Record *r = &ledger->items[i];
+        fprintf(fp, "%d,%s,%s,%s,%.2f,%s\n",
+                r->id, r->date,
+                r->type == TYPE_INCOME ? "收入" : "支出",
+                r->category, r->amount, r->note);
+    }
+
+    fclose(fp);
+    return 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* 分類清單讀寫                                                            */
+/* ---------------------------------------------------------------------- */
+
+size_t ledger_load_categories(const char *path, char categories[][32],
+                              size_t max_categories)
+{
+    FILE *fp;
+    char line[64];
+    size_t count = 0;
+
+    if (path == NULL || categories == NULL || max_categories == 0) {
+        return 0;
+    }
+
+    fp = fopen(path, "r");
+    if (fp == NULL) {
+        return 0; /* 檔案不存在：呼叫端改用預設分類 */
+    }
+
+    while (fgets(line, sizeof(line), fp) != NULL && count < max_categories) {
+        /* 去除頭尾空白與換行 */
+        char *s = line;
+        size_t len;
+        while (*s == ' ' || *s == '\t') {
+            s++;
+        }
+        len = strlen(s);
+        while (len > 0 && (s[len - 1] == '\n' || s[len - 1] == '\r' ||
+                           s[len - 1] == ' ' || s[len - 1] == '\t')) {
+            s[--len] = '\0';
+        }
+        if (len == 0) {
+            continue;
+        }
+        snprintf(categories[count], 32, "%s", s);
+        count++;
+    }
+
+    fclose(fp);
+    return count;
+}
+
+int ledger_save_categories(const char *path, const char *const *categories,
+                           size_t count)
+{
+    FILE *fp;
+    size_t i;
+
+    if (path == NULL || (count > 0 && categories == NULL)) {
+        return -1;
+    }
+
+    fp = fopen(path, "w");
+    if (fp == NULL) {
+        return -1;
+    }
+
+    for (i = 0; i < count; i++) {
+        fprintf(fp, "%s\n", categories[i]);
     }
 
     fclose(fp);

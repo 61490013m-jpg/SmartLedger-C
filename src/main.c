@@ -12,6 +12,7 @@
 #include <string.h>
 #include <errno.h>
 #include <time.h>
+#include <ctype.h>
 
 /* AI 財務健檢文字緩衝區大小 */
 #define AI_ADVICE_BUF_SIZE 1024
@@ -19,6 +20,37 @@
 /* 資料檔案路徑 */
 #define RECORDS_CSV "data/records.csv"
 #define SAMPLE_CSV  "data/sample.csv"
+#define CATEGORIES_TXT "data/categories.txt"
+#define DEFAULT_REPORT_TXT "data/report.txt"
+
+/* 分類管理上限（與 Record.category 緩衝區一致） */
+#define MAX_CATEGORIES 32
+#define CATEGORY_NAME_LEN 32
+
+/* 預設分類：data/categories.txt 不存在或為空時使用 */
+static const char *const k_default_categories[] = {
+    "飲食", "交通", "娛樂", "居住",
+    "醫療", "購物", "薪資", "其他"
+};
+#define DEFAULT_CATEGORY_COUNT \
+    (sizeof(k_default_categories) / sizeof(k_default_categories[0]))
+
+/* 目前使用的分類清單（啟動時自 data/categories.txt 載入） */
+static char g_categories[MAX_CATEGORIES][CATEGORY_NAME_LEN];
+static size_t g_category_count = 0;
+
+/* 供「字串指標陣列」介面（save/ui 系列函式）使用的平行指標陣列；
+   g_categories 為二維陣列，不能直接轉型為 char** ，須逐列取指標。 */
+static const char *g_cat_ptrs[MAX_CATEGORIES];
+
+/* 同步指標陣列：任何對 g_categories 的增刪改之後都必須呼叫。 */
+static void categories_sync_ptrs(void)
+{
+    size_t i;
+    for (i = 0; i < g_category_count; i++) {
+        g_cat_ptrs[i] = g_categories[i];
+    }
+}
 
 /* ---------------------------------------------------------------------- */
 /* 內部輔助函式                                                            */
@@ -65,6 +97,40 @@ static void get_today(char *out, size_t size)
         return;
     }
     strcpy(out, "unknown");
+}
+
+/* ---------------------------------------------------------------------- */
+/* 分類清單管理                                                            */
+/* ---------------------------------------------------------------------- */
+
+/* 載入分類清單：data/categories.txt 不存在或為空時改用預設分類。 */
+static void categories_load(void)
+{
+    g_category_count = ledger_load_categories(CATEGORIES_TXT, g_categories,
+                                              MAX_CATEGORIES);
+    if (g_category_count == 0) {
+        size_t i;
+        size_t n = DEFAULT_CATEGORY_COUNT;
+        if (n > MAX_CATEGORIES) {
+            n = MAX_CATEGORIES;
+        }
+        for (i = 0; i < n; i++) {
+            snprintf(g_categories[i], CATEGORY_NAME_LEN, "%s",
+                     k_default_categories[i]);
+        }
+        g_category_count = n;
+    }
+    categories_sync_ptrs();
+}
+
+/* 儲存分類清單至 data/categories.txt（失敗僅警告，不中斷操作）。 */
+static void categories_save(void)
+{
+    if (ledger_save_categories(CATEGORIES_TXT, g_cat_ptrs,
+                               g_category_count) != 0) {
+        printf("警告：無法儲存 %s，變更僅在本次執行期間有效。\n",
+               CATEGORIES_TXT);
+    }
 }
 
 /* ---------------------------------------------------------------------- */
@@ -131,8 +197,9 @@ static int manual_input_record(Record *rec, const Record *base)
         }
     }
 
-    /* 分類：快速選單（1-8 常見分類、0 自訂） */
-    if (ui_pick_category(rec->category, sizeof(rec->category)) != 0) {
+    /* 分類：快速選單（目前分類清單、0 自訂） */
+    if (ui_pick_category(g_cat_ptrs, g_category_count,
+                         rec->category, sizeof(rec->category)) != 0) {
         return -1;
     }
 
@@ -432,25 +499,232 @@ static void handle_advice(const Ledger *ledger)
 }
 
 /* ---------------------------------------------------------------------- */
+/* 月度統計、報表匯出、分類管理                                            */
+/* ---------------------------------------------------------------------- */
+
+/* 選單 8：月度統計——依月份彙整收入與支出。 */
+static void handle_monthly_stats(const Ledger *ledger)
+{
+    MonthlyStat *stats;
+    size_t count;
+
+    if (ledger->count == 0) {
+        printf("目前沒有帳目紀錄，無法彙整月度統計。\n");
+        return;
+    }
+
+    /* 月份數最多不會超過帳目筆數，以此為輸出緩衝上限 */
+    stats = malloc(ledger->count * sizeof(*stats));
+    if (stats == NULL) {
+        printf("記憶體配置失敗。\n");
+        return;
+    }
+
+    count = ledger_monthly_stats(ledger, stats, ledger->count);
+    ui_print_monthly_stats(stats, count);
+    free(stats);
+}
+
+/* 選單 9：匯出報表——寫入文字檔（空白輸入取預設路徑）。 */
+static void handle_export_report(const Ledger *ledger)
+{
+    char path[160];
+
+    printf("\n-- 匯出報表 --\n");
+    printf("報表內容：總覽、月度統計、分類支出與全部帳目明細。\n");
+    if (ui_read_line("匯出路徑（直接按 Enter 取預設 data/report.txt）：",
+                     path, sizeof(path)) != 0) {
+        return;
+    }
+    if (path[0] == '\0') {
+        snprintf(path, sizeof(path), "%s", DEFAULT_REPORT_TXT);
+    }
+
+    if (ledger_export_report(ledger, path) == 0) {
+        printf("報表已匯出至 %s。\n", path);
+    } else {
+        printf("匯出失敗：無法寫入 %s。\n", path);
+    }
+}
+
+/* 選單 10：分類管理——新增、刪除、重設預設；異動即時存回檔案。 */
+static void handle_categories(const Ledger *ledger)
+{
+    for (;;) {
+        int choice;
+
+        printf("\n-- 分類管理 --\n");
+        ui_print_categories(g_cat_ptrs, g_category_count);
+        printf("  1) 新增分類  2) 刪除分類  3) 重設為預設  0) 返回\n");
+
+        if (ui_read_int("請選擇：", &choice) != 0) {
+            if (feof(stdin) || ferror(stdin)) {
+                return;
+            }
+            printf("輸入無效，請重新選擇。\n");
+            continue;
+        }
+        if (choice == 0) {
+            return;
+        }
+
+        if (choice == 1) {
+            char name[CATEGORY_NAME_LEN];
+            size_t i;
+            int duplicate = 0;
+
+            if (ui_read_line("請輸入新分類名稱：", name,
+                             sizeof(name)) != 0) {
+                return;
+            }
+            if (name[0] == '\0') {
+                printf("分類名稱不可空白。\n");
+                continue;
+            }
+            if (g_category_count >= MAX_CATEGORIES) {
+                printf("已達分類上限 %d 個，請先刪除再新增。\n",
+                       MAX_CATEGORIES);
+                continue;
+            }
+            for (i = 0; i < g_category_count; i++) {
+                if (strcmp(g_categories[i], name) == 0) {
+                    duplicate = 1;
+                    break;
+                }
+            }
+            if (duplicate) {
+                printf("分類「%s」已存在。\n", name);
+                continue;
+            }
+            snprintf(g_categories[g_category_count], CATEGORY_NAME_LEN,
+                     "%s", name);
+            g_category_count++;
+            categories_sync_ptrs();
+            categories_save();
+            printf("已新增分類「%s」。\n", name);
+        } else if (choice == 2) {
+            int idx;
+            size_t used = 0;
+            size_t i;
+
+            if (ui_read_int("請輸入要刪除的分類編號：", &idx) != 0) {
+                continue;
+            }
+            if (idx < 1 || (size_t)idx > g_category_count) {
+                printf("編號無效，請輸入 1-%zu。\n", g_category_count);
+                continue;
+            }
+            if (g_category_count <= 1) {
+                printf("至少須保留一個分類，無法刪除。\n");
+                continue;
+            }
+
+            /* 提醒：既有帳目仍保有原分類字串，不受刪除影響 */
+            for (i = 0; i < ledger->count; i++) {
+                if (strcmp(ledger->items[i].category,
+                           g_categories[idx - 1]) == 0) {
+                    used++;
+                }
+            }
+            if (used > 0) {
+                printf("注意：已有 %zu 筆帳目使用「%s」，\n",
+                       used, g_categories[idx - 1]);
+                printf("      刪除分類後這些帳目的分類名稱維持不變。\n");
+            }
+
+            /* 往前平移覆蓋欲刪除的分類 */
+            memmove(&g_categories[idx - 1], &g_categories[idx],
+                    (g_category_count - (size_t)idx) *
+                    CATEGORY_NAME_LEN);
+            g_category_count--;
+            categories_sync_ptrs();
+            categories_save();
+            printf("已刪除分類。\n");
+        } else if (choice == 3) {
+            size_t i;
+            size_t n = DEFAULT_CATEGORY_COUNT;
+
+            if (ui_confirm("確定重設為預設分類？自訂分類將被清除。",
+                           0) != 1) {
+                continue;
+            }
+            if (n > MAX_CATEGORIES) {
+                n = MAX_CATEGORIES;
+            }
+            for (i = 0; i < n; i++) {
+                snprintf(g_categories[i], CATEGORY_NAME_LEN, "%s",
+                         k_default_categories[i]);
+            }
+            g_category_count = n;
+            categories_sync_ptrs();
+            categories_save();
+            printf("已重設為預設分類。\n");
+        } else {
+            printf("輸入無效，請重新選擇。\n");
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------- */
 /* 主程式                                                                  */
 /* ---------------------------------------------------------------------- */
 
-int main(void)
+/* 依帳本名稱組出帳本檔案路徑：僅允許英數字、底線與連字號，最長 32 字元。
+   成功回傳 0，名稱非法回傳 -1（避免路徑穿越與非法字元）。 */
+static int build_ledger_path(const char *name, char *out, size_t size)
+{
+    size_t i;
+
+    if (name == NULL || name[0] == '\0' || strlen(name) > 32) {
+        return -1;
+    }
+    for (i = 0; name[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)name[i];
+        if (isalnum(c) == 0 && c != '_' && c != '-') {
+            return -1;
+        }
+    }
+    snprintf(out, size, "data/%s.csv", name);
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     Ledger ledger;
     int running = 1;
+    char csv_path[160];
+
+    /* 多帳本支援：./smartledger [帳本名稱] → data/<帳本名稱>.csv；
+       未帶參數時使用預設的 data/records.csv。 */
+    if (argc > 1) {
+        if (build_ledger_path(argv[1], csv_path, sizeof(csv_path)) != 0) {
+            fprintf(stderr,
+                    "帳本名稱「%s」非法：僅限英數字、底線與連字號，"
+                    "最長 32 字元。\n", argv[1]);
+            return 1;
+        }
+    } else {
+        snprintf(csv_path, sizeof(csv_path), "%s", RECORDS_CSV);
+    }
 
     ledger_init(&ledger);
+    categories_load();
 
-    /* 開機載入 records.csv；首次不存在時以 sample.csv 種子。 */
-    if (ledger_load_csv(&ledger, RECORDS_CSV) != 0) {
-        if (ledger_load_csv(&ledger, SAMPLE_CSV) != 0) {
-            printf("警告：無法讀取資料檔，以空帳本啟動。\n");
+    /* 開機載入帳本檔案；預設帳本首次不存在時以 sample.csv 種子，
+       命名帳本則直接以空帳本啟動。 */
+    if (ledger_load_csv(&ledger, csv_path) != 0) {
+        if (strcmp(csv_path, RECORDS_CSV) == 0) {
+            if (ledger_load_csv(&ledger, SAMPLE_CSV) != 0) {
+                printf("警告：無法讀取資料檔，以空帳本啟動。\n");
+            }
+            /* 種子載入成功時由儀表板呈現，不額外印過渡訊息 */
+        } else {
+            printf("帳本「%s」尚不存在，以新帳本啟動。\n", csv_path);
         }
-        /* 種子載入成功時由儀表板呈現，不額外印過渡訊息 */
     }
 
     ui_print_banner();
+    printf("目前帳本：%s\n", csv_path);
     ui_print_dashboard(&ledger);
 
     while (running) {
@@ -490,6 +764,15 @@ int main(void)
         case 7:
             handle_advice(&ledger);
             break;
+        case 8:
+            handle_monthly_stats(&ledger);
+            break;
+        case 9:
+            handle_export_report(&ledger);
+            break;
+        case 10:
+            handle_categories(&ledger);
+            break;
         default:
             printf("無效選項，請重新輸入。\n");
             break;
@@ -501,11 +784,11 @@ int main(void)
         }
     }
 
-    /* 結束時存回 records.csv 並釋放資源。 */
-    if (ledger_save_csv(&ledger, RECORDS_CSV) != 0) {
-        fprintf(stderr, "無法儲存 %s。\n", RECORDS_CSV);
+    /* 結束時存回帳本檔案並釋放資源。 */
+    if (ledger_save_csv(&ledger, csv_path) != 0) {
+        fprintf(stderr, "無法儲存 %s。\n", csv_path);
     }
     ledger_free(&ledger);
-    printf("\n資料已儲存至 %s，再見！\n", RECORDS_CSV);
+    printf("\n資料已儲存至 %s，再見！\n", csv_path);
     return 0;
 }
