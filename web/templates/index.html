@@ -46,6 +46,7 @@
             <button class="tab" data-tab="monthly">📅 月度統計</button>
             <button class="tab" data-tab="categories">🏷️ 分類管理</button>
             <button class="tab" data-tab="report">📄 報表匯出</button>
+            <button class="tab" data-tab="advice">🤖 AI 分析</button>
         </nav>
 
         <!-- 分頁一：總覽（帳目列表＋圖表） -->
@@ -160,6 +161,21 @@
                 <pre class="report-preview" id="report-preview">尚未匯出。點「匯出報表」產生報表預覽。</pre>
             </section>
         </div><!-- /page-report -->
+
+        <!-- 分頁五：AI 財務健檢 -->
+        <div class="tab-page" id="page-advice" style="display:none;">
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>AI 財務健檢</h2>
+                    <div class="panel-actions">
+                        <button id="btn-ai-advice" class="btn btn-primary">🤖 產生分析與建議</button>
+                    </div>
+                </div>
+                <p class="hint">彙整所有帳目的總覽、月度趨勢與分類支出，送給本地 AI 模型產出財務分析與建議（推理模型約需數秒至數十秒）。AI 無法使用時會改以本地摘要分析。</p>
+                <p class="ai-status" id="ai-advice-status"></p>
+                <pre class="report-preview" id="ai-advice-result" style="display:none;"></pre>
+            </section>
+        </div><!-- /page-advice -->
     </div>
 
     <!-- 新增/編輯 帳目的 Modal -->

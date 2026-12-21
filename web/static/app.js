@@ -50,6 +50,9 @@ document.addEventListener("DOMContentLoaded", () => {
     // 綁定事件：報表
     document.getElementById("btn-export-report").addEventListener("click", exportReport);
 
+    // 綁定事件：AI 財務健檢
+    document.getElementById("btn-ai-advice").addEventListener("click", handleAiAdvice);
+
     // 綁定事件：AI 智能記帳
     document.getElementById("btn-ai-parse").addEventListener("click", handleAiParse);
     document.getElementById("ai-input").addEventListener("keydown", (e) => {
@@ -567,6 +570,48 @@ function setAiStatus(msg, kind) {
     const el = document.getElementById("ai-status");
     el.textContent = msg;
     el.className = "ai-status" + (kind ? " ai-" + kind : "");
+}
+
+// ----------------------------------------------------------------------
+// AI 財務健檢（分析與建議）
+// ----------------------------------------------------------------------
+
+function setAdviceStatus(msg, kind) {
+    const el = document.getElementById("ai-advice-status");
+    el.textContent = msg;
+    el.className = "ai-status" + (kind ? " ai-" + kind : "");
+}
+
+async function handleAiAdvice() {
+    const btn = document.getElementById("btn-ai-advice");
+    const result = document.getElementById("ai-advice-result");
+
+    btn.disabled = true;
+    setAdviceStatus("AI 分析中…（推理模型約需數秒至數十秒）", "loading");
+    result.style.display = "none";
+    result.textContent = "";
+
+    try {
+        const resp = await fetch(`${API_BASE}/ai-advice`, { method: "POST" });
+        const data = await resp.json();
+
+        if (data.ok && data.advice) {
+            setAdviceStatus("✅ 分析完成", "success");
+            result.textContent = data.advice;
+            result.style.display = "block";
+        } else {
+            // AI 失敗：有本地摘要就一併顯示，確保使用者看得到財務現況
+            setAdviceStatus(data.error || "AI 分析失敗，請稍後再試。", "error");
+            if (data.fallback) {
+                result.textContent = "【本地摘要分析】\n" + data.fallback;
+                result.style.display = "block";
+            }
+        }
+    } catch (e) {
+        setAdviceStatus("無法連線伺服器：" + e.message, "error");
+    } finally {
+        btn.disabled = false;
+    }
 }
 
 // ----------------------------------------------------------------------

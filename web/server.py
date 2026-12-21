@@ -298,24 +298,12 @@ def ai_get_type(value):
     return -1
 
 
-def handle_ai_parse(post):
-    """處理 /api/ai-parse：把自然語言陳述送給本地模型解析成一筆帳目。
+def ai_request(cfg, prompt):
+    """送出 chat completions 請求並取出模型回傳的文字內容。
 
-    任何失敗（未設定、連線逾時、格式異常）都回傳 {"ok": False, "error": ...}，
-    由前端提示使用者改用手動輸入，程式本身不崩潰。
+    成功回傳 (content, None)；失敗回傳 (None, 錯誤訊息)。
+    錯誤訊息不含結尾的使用者建議，由呼叫端依情境補上。
     """
-    text = post.get("text", "")
-    if not isinstance(text, str) or not text.strip():
-        return {"ok": False, "error": "請輸入要解析的記帳陳述。"}
-    text = text.strip()[:512]
-
-    cfg = load_ai_config()
-    if not cfg["base_url"]:
-        return {"ok": False, "error": (
-            "AI 服務未設定：找不到 web/ai_config.json 或 include/config.h，"
-            "請改用手動輸入。")}
-
-    prompt = AI_PROMPT_TEMPLATE % (date.today().isoformat(), text)
     payload = json.dumps({
         "model": cfg["model"],
         "messages": [{"role": "user", "content": prompt}],
@@ -336,21 +324,45 @@ def handle_ai_parse(post):
         with urllib.request.urlopen(req, timeout=cfg["timeout"]) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.URLError as e:
-        return {"ok": False, "error": f"AI 服務連線失敗（{e.reason}），請改用手動輸入。"}
+        return None, f"AI 服務連線失敗（{e.reason}）"
     except OSError:
-        return {"ok": False, "error": "AI 服務連線逾時或中斷，請改用手動輸入。"}
+        return None, "AI 服務連線逾時或中斷"
 
     try:
         body = json.loads(raw)
     except json.JSONDecodeError:
-        return {"ok": False, "error": "AI 回傳格式異常，請改用手動輸入。"}
+        return None, "AI 回傳格式異常"
 
     try:
         content = body["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError):
         content = ""
     if not isinstance(content, str) or not content.strip():
-        return {"ok": False, "error": "AI 未回傳內容，請改用手動輸入。"}
+        return None, "AI 未回傳內容"
+    return content, None
+
+
+def handle_ai_parse(post):
+    """處理 /api/ai-parse：把自然語言陳述送給本地模型解析成一筆帳目。
+
+    任何失敗（未設定、連線逾時、格式異常）都回傳 {"ok": False, "error": ...}，
+    由前端提示使用者改用手動輸入，程式本身不崩潰。
+    """
+    text = post.get("text", "")
+    if not isinstance(text, str) or not text.strip():
+        return {"ok": False, "error": "請輸入要解析的記帳陳述。"}
+    text = text.strip()[:512]
+
+    cfg = load_ai_config()
+    if not cfg["base_url"]:
+        return {"ok": False, "error": (
+            "AI 服務未設定：找不到 web/ai_config.json 或 include/config.h，"
+            "請改用手動輸入。")}
+
+    prompt = AI_PROMPT_TEMPLATE % (date.today().isoformat(), text)
+    content, err = ai_request(cfg, prompt)
+    if err:
+        return {"ok": False, "error": err + "，請改用手動輸入。"}
 
     obj = ai_extract_json_object(content)
     if obj is None:
@@ -386,6 +398,73 @@ def handle_ai_parse(post):
 
 
 # ----------------------------------------------------------------------
+# AI 財務健檢（分析與建議，對應 C 版 ai_financial_advice／選單 7）
+# ----------------------------------------------------------------------
+
+AI_ADVICE_PROMPT_TEMPLATE = (
+    "%s\n"
+    "請根據以上財務數據撰寫約 200 字的繁體中文財務健檢分析，"
+    "內容包含：財務現況評估、消費結構觀察、具體可行的節省或理財建議。"
+    "直接輸出分析文本，不使用 markdown 格式。"
+)
+
+
+def ai_build_advice_summary(records):
+    """彙整總覽、月度趨勢與分類支出，組出 AI 財務健檢用的文字摘要。"""
+    total_income = sum(r["amount"] for r in records if r["type"] == 1)
+    total_expense = sum(r["amount"] for r in records if r["type"] != 1)
+    lines = [
+        f"總收入：{total_income:.2f} 元，總支出：{total_expense:.2f} 元，"
+        f"結餘：{total_income - total_expense:.2f} 元（共 {len(records)} 筆帳目）。",
+    ]
+
+    stats = monthly_stats(records)
+    if stats:
+        lines.append("月度趨勢：")
+        for s in stats:
+            lines.append(
+                f"{s['month']}：收入 {s['income']:.2f} 元、"
+                f"支出 {s['expense']:.2f} 元、結餘 {s['balance']:.2f} 元")
+
+    by_cat = {}
+    for r in records:
+        if r["type"] != 1:
+            by_cat[r["category"]] = by_cat.get(r["category"], 0.0) + r["amount"]
+    if by_cat and total_expense > 0:
+        lines.append("分類支出佔比：")
+        for cat, amt in sorted(by_cat.items(), key=lambda x: -x[1]):
+            pct = amt / total_expense * 100
+            lines.append(f"{cat}：{amt:.2f} 元（{pct:.1f}%）")
+
+    return "\n".join(lines)
+
+
+def handle_ai_advice(records):
+    """處理 /api/ai-advice：彙整帳目數據請求本地模型產出財務分析與建議。
+
+    AI 設定缺漏或連線失敗時，退回本地運算的摘要分析（fallback 欄位），
+    確保使用者一定看得到目前的財務狀況。
+    """
+    if not records:
+        return {"ok": False, "error": "尚無帳目記錄可供分析，請先新增帳目。"}
+
+    summary = ai_build_advice_summary(records)
+
+    cfg = load_ai_config()
+    if not cfg["base_url"]:
+        return {"ok": False, "fallback": summary, "error": (
+            "AI 服務未設定：找不到 web/ai_config.json 或 include/config.h，"
+            "以下為本地摘要分析。")}
+
+    content, err = ai_request(cfg, AI_ADVICE_PROMPT_TEMPLATE % summary)
+    if err:
+        return {"ok": False, "fallback": summary,
+                "error": err + "，以下為本地摘要分析。"}
+
+    return {"ok": True, "advice": content.strip()}
+
+
+# ----------------------------------------------------------------------
 # HTTP 請求處理
 # ----------------------------------------------------------------------
 
@@ -407,6 +486,8 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
+            # 地端伺服器：禁止快取，確保改版後瀏覽器立即載入新的 HTML/JS/CSS
+            self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(body)
         except FileNotFoundError:
@@ -506,6 +587,11 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
             self._send_json(handle_ai_parse(data))
+            return
+
+        if parsed.path == "/api/ai-advice":
+            # 不需要請求<body>：直接使用目前帳目資料產生分析
+            self._send_json(handle_ai_advice(load_records()))
             return
 
         if parsed.path != "/api/records":
