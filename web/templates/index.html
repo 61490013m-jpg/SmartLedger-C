@@ -11,12 +11,12 @@
     <div class="container">
         <!-- 標題列 -->
         <header>
-            <h1>📒 SmartLedger-C</h1>
+            <h1>SmartLedger-C</h1>
             <p class="subtitle">智慧記帳本・Web 版</p>
             <div class="refresh-bar">
-                <span id="refresh-status" class="refresh-status">⏸ 自動更新：關閉</span>
+                <span id="refresh-status" class="refresh-status">自動更新：關閉</span>
                 <button id="btn-auto-refresh" class="btn btn-small">開啟自動更新</button>
-                <button id="btn-refresh-now" class="btn btn-small">↻ 立即更新</button>
+                <button id="btn-refresh-now" class="btn btn-small">立即更新</button>
             </div>
         </header>
 
@@ -42,11 +42,11 @@
 
         <!-- 分頁導覽 -->
         <nav class="tabs" id="tabs">
-            <button class="tab active" data-tab="overview">📋 帳目總覽</button>
-            <button class="tab" data-tab="monthly">📅 月度統計</button>
-            <button class="tab" data-tab="categories">🏷️ 分類管理</button>
-            <button class="tab" data-tab="report">📄 報表匯出</button>
-            <button class="tab" data-tab="advice">🤖 AI 助手</button>
+            <button class="tab active" data-tab="overview">帳目總覽</button>
+            <button class="tab" data-tab="monthly">月度統計</button>
+            <button class="tab" data-tab="categories">分類管理</button>
+            <button class="tab" data-tab="report">報表匯出</button>
+            <button class="tab" data-tab="advice">AI 助手</button>
         </nav>
 
         <!-- 分頁一：總覽（帳目列表＋圖表） -->
@@ -59,7 +59,7 @@
                     <h2>帳目列表</h2>
                     <div class="panel-actions">
                         <input type="text" id="search-input" placeholder="搜尋關鍵字...">
-                        <button id="btn-add" class="btn btn-primary">＋ 新增</button>
+                        <button id="btn-add" class="btn btn-primary">新增</button>
                     </div>
                 </div>
                 <div class="table-wrapper">
@@ -81,7 +81,7 @@
                     </table>
                 </div>
                 <div class="empty-state" id="empty-state" style="display:none;">
-                    目前沒有帳目紀錄，點擊「＋ 新增」開始記帳。
+                    目前沒有帳目紀錄，點擊「新增」開始記帳。
                 </div>
             </section>
 
@@ -139,7 +139,7 @@
                 <p class="hint">分類與 C 版共用 <code>data/categories.txt</code>，兩邊互通。至少須保留一個分類。</p>
                 <form id="category-form" class="category-form">
                     <input type="text" id="category-name" maxlength="31" placeholder="新分類名稱（例：旅行）" required>
-                    <button type="submit" class="btn btn-primary">＋ 新增分類</button>
+                    <button type="submit" class="btn btn-primary">新增分類</button>
                     <button type="button" class="btn" id="btn-reset-categories">重設為預設</button>
                     <div class="icon-picker" id="icon-picker">
                         <!-- 由 JS 動態填入 emoji 選板 -->
@@ -157,7 +157,7 @@
                 <div class="panel-header">
                     <h2>報表匯出</h2>
                     <div class="panel-actions">
-                        <button id="btn-export-report" class="btn btn-primary">⬇ 匯出報表</button>
+                        <button id="btn-export-report" class="btn btn-primary">匯出報表</button>
                     </div>
                 </div>
                 <p class="hint">點擊「匯出報表」會彙整總覽、月度統計與分類支出，同步寫入 <code>data/report.txt</code>（與 C 版相同路徑）。</p>
@@ -171,7 +171,7 @@
                 <div class="panel-header">
                     <h2>AI 財務健檢</h2>
                     <div class="panel-actions">
-                        <button id="btn-ai-advice" class="btn btn-primary">🤖 產生分析與建議</button>
+                        <button id="btn-ai-advice" class="btn btn-primary">產生分析與建議</button>
                     </div>
                 </div>
                 <p class="hint">彙整所有帳目的總覽、月度趨勢與分類支出，送給本地 AI 模型產出財務分析與建議（推理模型約需數秒至數十秒）。AI 無法使用時會改以本地摘要分析。</p>
@@ -180,7 +180,7 @@
             </section>
             <section class="panel">
                 <div class="panel-header">
-                    <h2>💬 AI 智能問答</h2>
+                    <h2>AI 智能問答</h2>
                     <div class="panel-actions">
                         <button id="btn-ai-query" class="btn btn-primary">送出問題</button>
                     </div>
@@ -206,7 +206,7 @@
             <form id="record-form">
                 <!-- AI 智能記帳：每行一筆可批量，解析後預覽確認新增 -->
                 <div class="ai-box">
-                    <label for="ai-input">✨ AI 智能記帳（每行一筆，可批量）</label>
+                    <label for="ai-input">AI 智能記帳（每行一筆，可批量）</label>
                     <textarea id="ai-input" rows="3" maxlength="2000"
                               placeholder="例：午餐：350 麥當勞&#10;飲料：33 五十嵐"></textarea>
                     <div class="ai-row ai-row-actions">

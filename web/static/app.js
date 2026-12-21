@@ -2,16 +2,16 @@
 
 const API_BASE = "/api";
 
-// 分類顏色（對應 Chart.js）
+// 分類顏色（對應 Chart.js，Apple 系統色）
 const CATEGORY_COLORS = {
-    "飲食": "#ef4444",
-    "交通": "#3b82f6",
-    "娛樂": "#a855f7",
-    "居住": "#f59e0b",
-    "醫療": "#10b981",
-    "購物": "#ec4899",
-    "薪資": "#22c55e",
-    "其他": "#6b7280",
+    "飲食": "#ff3b30",
+    "交通": "#007aff",
+    "娛樂": "#af52de",
+    "居住": "#ff9500",
+    "醫療": "#00c7be",
+    "購物": "#ff2d55",
+    "薪資": "#34c759",
+    "其他": "#8e8e93",
 };
 
 // 預設分類（與 C 版 k_default_categories 一致，供重設使用）
@@ -249,8 +249,8 @@ function setRefreshStatus() {
     const el = document.getElementById("refresh-status");
     const now = new Date().toLocaleTimeString("zh-TW");
     el.textContent = autoRefreshTimer
-        ? `🟢 自動更新：每 5 秒（最後更新 ${now}）`
-        : `⏸ 自動更新：關閉（最後更新 ${now}）`;
+        ? `自動更新：每 5 秒（最後更新 ${now}）`
+        : `自動更新：關閉（最後更新 ${now}）`;
 }
 
 // ----------------------------------------------------------------------
@@ -335,7 +335,7 @@ function renderChart(stats) {
             plugins: {
                 legend: {
                     position: "right",
-                    labels: { color: "#e5e7eb", padding: 15 },
+                    labels: { color: "#6e6e73", padding: 15 },
                 },
                 tooltip: {
                     callbacks: {
@@ -369,10 +369,10 @@ function updateBudgetWarning() {
     warningEl.style.display = "block";
     if (ratio >= 1.0) {
         warningEl.className = "budget-warning danger";
-        warningEl.textContent = `⚠ 已超支！支出 NT$ ${spent.toLocaleString()} 已達預算 ${(ratio * 100).toFixed(0)}%`;
+        warningEl.textContent = `已超支！支出 NT$ ${spent.toLocaleString()} 已達預算 ${(ratio * 100).toFixed(0)}%`;
     } else if (ratio >= 0.8) {
         warningEl.className = "budget-warning warning";
-        warningEl.textContent = `⚠ 注意！支出已達預算 ${(ratio * 100).toFixed(0)}%，請留意。`;
+        warningEl.textContent = `注意！支出已達預算 ${(ratio * 100).toFixed(0)}%，請留意。`;
     } else {
         warningEl.style.display = "none";
     }
@@ -699,7 +699,7 @@ function hideBatchPreview() {
 function renderBatchPreview() {
     const box = document.getElementById("ai-preview");
 
-    let html = `<div class="ai-preview-head">✅ 解析出 ${batchRecords.length} 筆帳目`;
+    let html = `<div class="ai-preview-head">解析出 ${batchRecords.length} 筆帳目`;
     if (batchSkipped > 0) {
         html += `（另有 ${batchSkipped} 筆無法解析，已跳過）`;
     }
@@ -809,7 +809,7 @@ async function handleAiQuery() {
         const data = await resp.json();
 
         if (data.ok && data.answer) {
-            setQueryStatus("✅ 回答完成", "success");
+            setQueryStatus("回答完成", "success");
             answer.textContent = data.answer;
             answer.style.display = "block";
         } else {
@@ -844,7 +844,7 @@ async function handleAiAdvice() {
         const data = await resp.json();
 
         if (data.ok && data.advice) {
-            setAdviceStatus("✅ 分析完成", "success");
+            setAdviceStatus("分析完成", "success");
             result.textContent = data.advice;
             result.style.display = "block";
         } else {
