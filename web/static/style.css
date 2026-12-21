@@ -596,6 +596,7 @@ tbody tr:hover {
     display: flex;
     align-items: center;
     gap: 10px;
+    position: relative;
     background: rgba(255, 255, 255, 0.06);
     border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 8px;
@@ -611,6 +612,94 @@ tbody tr:hover {
 
 .category-item span:not(.category-dot) {
     flex: 1;
+}
+
+/* 分類圖示（emoji） */
+.category-icon-btn {
+    background: none;
+    border: none;
+    padding: 0 2px;
+    font-size: 1.15rem;
+    line-height: 1;
+    cursor: pointer;
+    border-radius: 6px;
+    flex-shrink: 0;
+    transition: background 0.15s, transform 0.15s;
+}
+
+.category-icon-btn:hover {
+    background: rgba(255, 255, 255, 0.12);
+    transform: scale(1.15);
+}
+
+/* 新增分類表單下方的 emoji 選板 */
+.icon-picker {
+    flex-basis: 100%;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+
+.icon-picker-label {
+    color: #9ca3af;
+    font-size: 0.85rem;
+    margin-right: 4px;
+}
+
+.icon-pick-emoji {
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 4px 7px;
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s, transform 0.15s;
+}
+
+.icon-pick-emoji:hover {
+    background: rgba(255, 255, 255, 0.14);
+    transform: scale(1.1);
+}
+
+.icon-pick-emoji.selected {
+    border-color: #3b82f6;
+    background: rgba(59, 130, 246, 0.2);
+}
+
+/* 分類清單中展開的圖示選板（點擊分類圖示更換） */
+.icon-palette {
+    position: absolute;
+    z-index: 20;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    width: 240px;
+    padding: 8px;
+    margin-top: 6px;
+    background: #1f2937;
+    border: 1px solid rgba(255, 255, 255, 0.15);
+    border-radius: 10px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.icon-palette-clear {
+    width: 100%;
+    margin-top: 4px;
+    padding: 4px;
+    background: none;
+    border: 1px dashed rgba(255, 255, 255, 0.25);
+    border-radius: 8px;
+    color: #9ca3af;
+    font-size: 0.8rem;
+    cursor: pointer;
+}
+
+.icon-palette-clear:hover {
+    color: #f87171;
+    border-color: #f87171;
 }
 
 /* ===== 報表預覽 ===== */

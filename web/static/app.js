@@ -17,8 +17,22 @@ const CATEGORY_COLORS = {
 // 預設分類（與 C 版 k_default_categories 一致，供重設使用）
 const DEFAULT_CATEGORIES = ["飲食", "交通", "娛樂", "居住", "醫療", "購物", "薪資", "其他"];
 
+// 預設分類的預設圖示（與後端 DEFAULT_CATEGORY_ICONS 一致，作為 fallback）
+const DEFAULT_CATEGORY_ICONS = {
+    "飲食": "🍜", "交通": "🚌", "娛樂": "🎮", "居住": "🏠",
+    "醫療": "💊", "購物": "🛍️", "薪資": "💰", "其他": "📌",
+};
+
+// 新增／更換分類圖示用的 emoji 選板
+const CATEGORY_ICON_PALETTE = [
+    "🍜", "☕", "🍱", "🚌", "🚗", "✈️", "🎮", "🎬", "🏠", "💊",
+    "🛍️", "💰", "📈", "📚", "🐶", "👕", "🎁", "🏦", "🎵", "⚽", "📌",
+];
+
 let allRecords = [];
 let categories = [];
+let categoryIcons = {};     // 分類名 → emoji（後端已合併預設與自訂）
+let selectedNewIcon = "";   // 新增分類表單目前選中的圖示
 let chartInstance = null;
 let autoRefreshTimer = null;
 
@@ -137,13 +151,41 @@ async function loadMonthly() {
 
 async function loadCategories() {
     try {
-        const res = await fetch(`${API_BASE}/categories`);
+        const [res, iconRes] = await Promise.all([
+            fetch(`${API_BASE}/categories`),
+            fetch(`${API_BASE}/category_icons`),
+        ]);
         categories = await res.json();
+        categoryIcons = (await iconRes.json()).icons || {};
         renderCategoryOptions();
         renderCategoryList();
+        renderIconPicker();
     } catch (err) {
         console.error("載入分類失敗：", err);
     }
+}
+
+// 分類的顯示圖示（無自訂時退回預設圖示，仍無則空字串）
+function categoryIcon(name) {
+    return categoryIcons[name] || DEFAULT_CATEGORY_ICONS[name] || "";
+}
+
+// 重新向伺服器取得最新圖示對照（新增／刪除／重設分類後同步用）
+async function refreshIcons() {
+    try {
+        const res = await fetch(`${API_BASE}/category_icons`);
+        categoryIcons = (await res.json()).icons || {};
+        renderCategoryOptions();
+        renderCategoryList();
+    } catch (err) {
+        console.error("載入圖示失敗：", err);
+    }
+}
+
+// 「圖示＋名稱」的完整標籤（無圖示時只有名稱）
+function categoryLabel(name) {
+    const icon = categoryIcon(name);
+    return icon ? icon + " " + name : name;
 }
 
 async function saveRecord(record, id) {
@@ -243,7 +285,7 @@ function renderTable() {
             <td class="${r.type === 1 ? 'type-income' : 'type-expense'}">
                 ${r.type === 1 ? '收入' : '支出'}
             </td>
-            <td>${escapeHtml(r.category)}</td>
+            <td>${escapeHtml(categoryLabel(r.category))}</td>
             <td class="amount-cell ${r.type === 1 ? 'type-income' : 'type-expense'}">
                 ${r.type === 1 ? '+' : '-'}NT$ ${r.amount.toLocaleString('zh-TW', {minimumFractionDigits: 2})}
             </td>
@@ -371,7 +413,7 @@ function renderCategoryOptions() {
     const select = document.getElementById("form-category");
     const current = select.value;
     select.innerHTML = categories
-        .map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`)
+        .map(c => `<option value="${escapeHtml(c)}">${escapeHtml(categoryLabel(c))}</option>`)
         .join("");
     // 保留原本選取的分類（若仍存在）
     if (categories.includes(current)) {
@@ -381,15 +423,91 @@ function renderCategoryOptions() {
 
 function renderCategoryList() {
     const ul = document.getElementById("category-list");
-    ul.innerHTML = categories.map(c => `
+    ul.innerHTML = categories.map(c => {
+        const icon = categoryIcon(c);
+        const iconHtml = icon
+            ? icon
+            : `<span class="category-dot" style="background:${CATEGORY_COLORS[c] || "#6b7280"}"></span>`;
+        return `
         <li class="category-item">
-            <span class="category-dot" style="background:${CATEGORY_COLORS[c] || "#6b7280"}"></span>
-            ${escapeHtml(c)}
+            <button type="button" class="category-icon-btn" data-name="${escapeHtml(c)}"
+                    title="點擊更換圖示">${iconHtml}</button>
+            <span class="category-name">${escapeHtml(c)}</span>
             <button class="btn btn-sm btn-delete"
                     onclick="deleteCategory('${escapeHtml(c).replace(/'/g, "\\'")}')"
                     ${categories.length <= 1 ? "disabled" : ""}>刪除</button>
-        </li>
-    `).join("");
+        </li>`;
+    }).join("");
+
+    // 點擊分類圖示 → 在該分類旁展開 emoji 選板更換圖示
+    ul.querySelectorAll(".category-icon-btn").forEach(btn => {
+        btn.addEventListener("click", () => toggleIconPalette(btn.dataset.name));
+    });
+}
+
+// ----------------------------------------------------------------------
+// 分類圖示：新增時選圖示、既有分類點擊更換
+// ----------------------------------------------------------------------
+
+function renderIconPicker() {
+    // 新增分類表單下方的選板（重繪以反映目前選取狀態）
+    const box = document.getElementById("icon-picker");
+    if (!box) return;
+    box.innerHTML = `<span class="icon-picker-label">圖示（可選）：</span>` +
+        CATEGORY_ICON_PALETTE.map(e => `
+            <button type="button" class="icon-pick-emoji${e === selectedNewIcon ? " selected" : ""}"
+                    data-emoji="${e}">${e}</button>`).join("");
+    box.querySelectorAll(".icon-pick-emoji").forEach(btn => {
+        btn.addEventListener("click", () => {
+            // 再點同一次＝取消選取
+            selectedNewIcon = (selectedNewIcon === btn.dataset.emoji) ? "" : btn.dataset.emoji;
+            renderIconPicker();
+        });
+    });
+}
+
+// 在分類清單中展開／收合某分類的圖示選板
+function toggleIconPalette(name) {
+    document.querySelectorAll(".icon-palette").forEach(p => p.remove());
+
+    const li = document.querySelector(`.category-icon-btn[data-name="${CSS.escape(name)}"]`)
+        ?.closest(".category-item");
+    if (!li) return;
+
+    const palette = document.createElement("div");
+    palette.className = "icon-palette";
+    palette.innerHTML =
+        CATEGORY_ICON_PALETTE.map(e =>
+            `<button type="button" class="icon-pick-emoji" data-emoji="${e}">${e}</button>`).join("") +
+        `<button type="button" class="icon-palette-clear" title="移除此分類的自訂圖示">✕ 清除</button>`;
+    li.appendChild(palette);
+
+    palette.querySelectorAll(".icon-pick-emoji").forEach(btn => {
+        btn.addEventListener("click", () => setCategoryIcon(name, btn.dataset.emoji));
+    });
+    palette.querySelector(".icon-palette-clear").addEventListener("click", () => setCategoryIcon(name, ""));
+}
+
+// 送出圖示變更（PUT /api/category_icons）；icon 空字串＝清除自訂圖示
+async function setCategoryIcon(name, icon) {
+    try {
+        const res = await fetch(`${API_BASE}/category_icons`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, icon }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+            categoryIcons = data.icons || {};
+            renderCategoryOptions();
+            renderCategoryList();
+        } else {
+            alert(data.error || "更換圖示失敗。");
+        }
+    } catch (err) {
+        console.error("更換圖示失敗：", err);
+        alert("更換圖示失敗，請確認伺服器是否運行中。");
+    }
 }
 
 async function handleAddCategory(e) {
@@ -402,7 +520,7 @@ async function handleAddCategory(e) {
         const res = await fetch(`${API_BASE}/categories`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ name: name }),
+            body: JSON.stringify({ name: name, icon: selectedNewIcon }),
         });
         if (res.ok) {
             const data = await res.json();
@@ -410,6 +528,9 @@ async function handleAddCategory(e) {
             renderCategoryOptions();
             renderCategoryList();
             input.value = "";
+            selectedNewIcon = "";
+            renderIconPicker();
+            refreshIcons();
         } else {
             const data = await res.json().catch(() => ({}));
             alert(data.error || "新增分類失敗。");
@@ -439,6 +560,7 @@ async function deleteCategory(name) {
             categories = data.categories;
             renderCategoryOptions();
             renderCategoryList();
+            refreshIcons();
         } else {
             const data = await res.json().catch(() => ({}));
             alert(data.error || "刪除分類失敗。");
@@ -587,7 +709,7 @@ function renderBatchPreview() {
         const typeText = rec.type === "income" ? "收入" : "支出";
         const noteText = rec.note ? "｜" + escapeHtml(rec.note) : "";
         html += `<div class="ai-preview-item">
-            <span class="ai-preview-info">${rec.date}｜${typeText}｜${escapeHtml(rec.category)}｜${Number(rec.amount).toFixed(2)}${noteText}</span>
+            <span class="ai-preview-info">${rec.date}｜${typeText}｜${escapeHtml(categoryLabel(rec.category))}｜${Number(rec.amount).toFixed(2)}${noteText}</span>
             <button type="button" class="ai-preview-del" data-idx="${idx}" title="刪除這筆">×</button>
         </div>`;
     });
