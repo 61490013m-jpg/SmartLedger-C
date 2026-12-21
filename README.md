@@ -114,3 +114,18 @@ typedef struct {
      - 若涉及終端機畫面、排版或顏色變更，必須明確標註 **`視覺變更`** 區塊或標籤。
      - 若涉及記憶體配置或演算法效率優化，必須明確標註 **`效能影響`** 區塊或標籤。
 3. **結束交付**：建立 PR 後，在對話中附上 PR 網址與摘要，停止後續寫入操作，等待組員人工確認與合併。
+
+---
+
+## 第三部分：Web 版與 macOS 一鍵啟動 App
+
+### 1. Web 版啟動方式
+- 需求：macOS 內建 Python 3（無第三方套件相依）。
+- 手動啟動：於專案根目錄執行 `python3 web/server.py`，瀏覽器開啟 `http://localhost:8080`。
+- AI 功能設定：設定讀取優先序為「環境變數 > `web/ai_config.json` > `include/config.h`」，範本請參考 `web/ai_config.example.json`。
+
+### 2. 一鍵啟動 App（`SmartLedger.app`）
+- 專案根目錄附 `SmartLedger.app`，於 Finder **雙擊即可啟動**：自動檢查 Python 3、啟動本地伺服器、開啟瀏覽器。
+- 若伺服器已在運行，會跳出對話框可選擇「在瀏覽器開啟」或「結束程式」。
+- 執行期產生的 `.server.log`（伺服器日誌）與 `.server.pid`（行程代碼）已加入 `.gitignore`，不會進版控。
+- App 圖示由 `tools/make_icon.py` 產生（純 Python，無第三方套件），重新產生方式：`python3 tools/make_icon.py`。
