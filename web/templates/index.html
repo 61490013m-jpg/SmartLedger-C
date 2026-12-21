@@ -46,7 +46,7 @@
             <button class="tab" data-tab="monthly">📅 月度統計</button>
             <button class="tab" data-tab="categories">🏷️ 分類管理</button>
             <button class="tab" data-tab="report">📄 報表匯出</button>
-            <button class="tab" data-tab="advice">🤖 AI 分析</button>
+            <button class="tab" data-tab="advice">🤖 AI 助手</button>
         </nav>
 
         <!-- 分頁一：總覽（帳目列表＋圖表） -->
@@ -162,7 +162,7 @@
             </section>
         </div><!-- /page-report -->
 
-        <!-- 分頁五：AI 財務健檢 -->
+        <!-- 分頁五：AI 助手（財務健檢＋智慧問答） -->
         <div class="tab-page" id="page-advice" style="display:none;">
             <section class="panel">
                 <div class="panel-header">
@@ -174,6 +174,21 @@
                 <p class="hint">彙整所有帳目的總覽、月度趨勢與分類支出，送給本地 AI 模型產出財務分析與建議（推理模型約需數秒至數十秒）。AI 無法使用時會改以本地摘要分析。</p>
                 <p class="ai-status" id="ai-advice-status"></p>
                 <pre class="report-preview" id="ai-advice-result" style="display:none;"></pre>
+            </section>
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>💬 AI 智能問答</h2>
+                    <div class="panel-actions">
+                        <button id="btn-ai-query" class="btn btn-primary">送出問題</button>
+                    </div>
+                </div>
+                <p class="hint">用自然語言提問，AI 會根據你目前的帳目資料回答，例如「我花多少錢在五十嵐」、「這個月餐飲花最多的是哪一天」。</p>
+                <div class="ai-query-box">
+                    <input type="text" id="ai-query-input" maxlength="200"
+                           placeholder="例：我花多少錢在五十嵐">
+                </div>
+                <p class="ai-status" id="ai-query-status"></p>
+                <pre class="report-preview" id="ai-query-answer" style="display:none;"></pre>
             </section>
         </div><!-- /page-advice -->
     </div>

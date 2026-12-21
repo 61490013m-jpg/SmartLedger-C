@@ -53,6 +53,15 @@ document.addEventListener("DOMContentLoaded", () => {
     // 綁定事件：AI 財務健檢
     document.getElementById("btn-ai-advice").addEventListener("click", handleAiAdvice);
 
+    // 綁定事件：AI 智能問答（按鈕或 Enter 送出）
+    document.getElementById("btn-ai-query").addEventListener("click", handleAiQuery);
+    document.getElementById("ai-query-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            handleAiQuery();
+        }
+    });
+
     // 綁定事件：AI 智能記帳（多行輸入以 Enter 換行，點按鈕解析）
     document.getElementById("btn-ai-parse").addEventListener("click", handleAiParse);
 
@@ -644,7 +653,53 @@ function setAiStatus(msg, kind) {
 }
 
 // ----------------------------------------------------------------------
-// AI 財務健檢（分析與建議）
+// AI 智能問答（依帳目資料回答花費疑問）
+// ----------------------------------------------------------------------
+
+function setQueryStatus(msg, kind) {
+    const el = document.getElementById("ai-query-status");
+    el.textContent = msg;
+    el.className = "ai-status" + (kind ? " ai-" + kind : "");
+}
+
+async function handleAiQuery() {
+    const input = document.getElementById("ai-query-input");
+    const btn = document.getElementById("btn-ai-query");
+    const answer = document.getElementById("ai-query-answer");
+    const question = input.value.trim();
+
+    if (!question) {
+        setQueryStatus("請輸入問題，例如：「我花多少錢在五十嵐」。", "error");
+        return;
+    }
+
+    btn.disabled = true;
+    setQueryStatus("AI 思考中…（推理模型約需數秒至數十秒）", "loading");
+    answer.style.display = "none";
+    answer.textContent = "";
+
+    try {
+        const resp = await fetch(`${API_BASE}/ai-query`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question }),
+        });
+        const data = await resp.json();
+
+        if (data.ok && data.answer) {
+            setQueryStatus("✅ 回答完成", "success");
+            answer.textContent = data.answer;
+            answer.style.display = "block";
+        } else {
+            setQueryStatus(data.error || "AI 問答失敗，請稍後再試。", "error");
+        }
+    } catch (e) {
+        setQueryStatus("無法連線伺服器：" + e.message, "error");
+    } finally {
+        btn.disabled = false;
+    }
+}
+
 // ----------------------------------------------------------------------
 
 function setAdviceStatus(msg, kind) {

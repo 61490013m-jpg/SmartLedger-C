@@ -502,6 +502,64 @@ def handle_ai_advice(records):
 
 
 # ----------------------------------------------------------------------
+# AI 財務問答（依帳目資料回答花費疑問，例如「我花多少錢在五十嵐」）
+# ----------------------------------------------------------------------
+
+AI_QUERY_PROMPT_TEMPLATE = (
+    "你是記帳助手，請根據以下帳目資料回答使用者的問題。\n"
+    "回應需求：以繁體中文簡潔直接回答（150 字以內），"
+    "盡量引用具體金額與日期；資料中沒有相關紀錄時，請誠實說明查無相關資料。\n"
+    "不使用 markdown 格式。\n"
+    "今日日期：%s\n"
+    "%s\n"
+    "使用者問題：%s"
+)
+
+AI_QUERY_MAX_RECORDS = 200  # 脈絡最多納入的帳目筆數（避免 prompt 過長）
+
+
+def ai_build_query_context(records):
+    """組出 AI 問答用脈絡：財務摘要 ＋ 帳目明細（取最新 N 筆）。"""
+    summary = ai_build_advice_summary(records)
+    recent = sorted(records, key=lambda r: r["id"])[-AI_QUERY_MAX_RECORDS:]
+    lines = ["【帳目明細】（ID,日期,類型,分類,金額,備註）"]
+    for r in recent:
+        type_name = "收入" if r["type"] == 1 else "支出"
+        lines.append(
+            f"{r['id']},{r['date']},{type_name},{r['category']},"
+            f"{r['amount']:.2f},{r['note']}")
+    return summary + "\n\n" + "\n".join(lines)
+
+
+def handle_ai_query(post, records):
+    """處理 /api/ai-query：依目前帳目資料回答財務問題。
+
+    任何失敗（未設定、連線逾時）都回傳 {"ok": False, "error": ...}；
+    問答內容倚賴問題本身，無法提供本地 fallback。
+    """
+    question = post.get("question", "")
+    if not isinstance(question, str) or not question.strip():
+        return {"ok": False, "error": "請輸入問題，例如：「我花多少錢在五十嵐」。"}
+    question = question.strip()[:200]
+
+    if not records:
+        return {"ok": False, "error": "尚無帳目記錄，請先新增帳目再提問。"}
+
+    cfg = load_ai_config()
+    if not cfg["base_url"]:
+        return {"ok": False, "error": (
+            "AI 服務未設定：找不到 web/ai_config.json 或 include/config.h。")}
+
+    prompt = AI_QUERY_PROMPT_TEMPLATE % (
+        date.today().isoformat(), ai_build_query_context(records), question)
+    content, err = ai_request(cfg, prompt)
+    if err:
+        return {"ok": False, "error": err}
+
+    return {"ok": True, "answer": content.strip()}
+
+
+# ----------------------------------------------------------------------
 # HTTP 請求處理
 # ----------------------------------------------------------------------
 
@@ -629,6 +687,14 @@ class LedgerHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/ai-advice":
             # 不需要請求<body>：直接使用目前帳目資料產生分析
             self._send_json(handle_ai_advice(load_records()))
+            return
+
+        if parsed.path == "/api/ai-query":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            self._send_json(handle_ai_query(data, load_records()))
             return
 
         if parsed.path != "/api/records":
