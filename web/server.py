@@ -195,14 +195,16 @@ def build_report(records, categories):
 
 
 # ----------------------------------------------------------------------
-# AI 自然語言記帳（與 C 版 ai_bridge.c 相同策略：prompt → JSON → 驗證）
+# AI 自然語言批量記帳（與 C 版 ai_bridge.c 相同策略：prompt → JSON → 驗證）
 # ----------------------------------------------------------------------
 
 AI_PROMPT_TEMPLATE = (
-    "將以下記帳陳述轉換為單一 JSON 物件，僅回傳 JSON（無解釋、無代碼圍欄）。\n"
-    "格式：{\"date\":\"YYYY-MM-DD\",\"type\":\"expense 或 income\","
+    "以下文字可能包含一或多筆記帳，請全部轉換為 JSON 陣列，"
+    "僅回傳 JSON 陣列（無解釋、無代碼圍欄）。\n"
+    "每個元素格式：{\"date\":\"YYYY-MM-DD\",\"type\":\"expense 或 income\","
     "\"category\":\"分類\",\"amount\":數字,\"note\":\"備註\"}\n"
-    "今日日期：%s。陳述：%s"
+    "沒有特別提到日期的項目，日期一律使用今日日期。\n"
+    "今日日期：%s。\n記帳內容：\n%s"
 )
 
 
@@ -253,16 +255,20 @@ def load_ai_config():
     return cfg
 
 
-def ai_extract_json_object(raw):
-    """從模型回應取出第一個完整 JSON 物件（容忍 ```json 代碼圍欄與前後廢文）。"""
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start < 0 or end <= start:
-        return None
-    try:
-        return json.loads(raw[start:end + 1])
-    except json.JSONDecodeError:
-        return None
+def ai_extract_json_array(raw):
+    """從模型回應取出第一個完整 JSON 陣列（容忍代碼圍欄與前後廢文）。
+
+    若整段解析失敗，逐步改用更前面的閉括號重試，
+    避免陣列之後的廢文（例如多餘的 ]）造成解析失敗。
+    """
+    start = raw.find("[")
+    end = raw.rfind("]")
+    while start >= 0 and end > start:
+        try:
+            return json.loads(raw[start:end + 1])
+        except json.JSONDecodeError:
+            end = raw.rfind("]", start, end)
+    return None
 
 
 def ai_validate_date(s):
@@ -342,16 +348,56 @@ def ai_request(cfg, prompt):
     return content, None
 
 
-def handle_ai_parse(post):
-    """處理 /api/ai-parse：把自然語言陳述送給本地模型解析成一筆帳目。
+def ai_parse_record(obj):
+    """驗證 AI 回傳陣列中的單一元素。
 
-    任何失敗（未設定、連線逾時、格式異常）都回傳 {"ok": False, "error": ...}，
-    由前端提示使用者改用手動輸入，程式本身不崩潰。
+    成功回傳 (record, None)；失敗回傳 (None, 錯誤訊息)。
+    日期缺漏或無效時退回今日日期（批量模式下較寬容）。
+    """
+    if not isinstance(obj, dict):
+        return None, "元素不是物件"
+
+    rec_date = ai_validate_date(str(obj.get("date", "")))
+    if rec_date is None:
+        rec_date = date.today().isoformat()
+
+    rec_type = ai_get_type(obj.get("type"))
+    if rec_type < 0:
+        return None, "收支類型無法辨識"
+
+    category = str(obj.get("category", "")).strip()[:32]
+    if not category:
+        return None, "分類為空"
+
+    try:
+        amount = float(obj.get("amount"))
+    except (TypeError, ValueError):
+        return None, "金額格式錯誤"
+    if amount <= 0.0 or amount >= 1e15:
+        return None, "金額超出範圍"
+
+    note = str(obj.get("note", "")).strip()[:128]
+    return {
+        "date": rec_date,
+        "type": "income" if rec_type == 1 else "expense",
+        "category": category,
+        "amount": amount,
+        "note": note,
+    }, None
+
+
+def handle_ai_parse(post):
+    """處理 /api/ai-parse：把自然語言批量記帳解析為多筆帳目。
+
+    模型需回傳 JSON 陣列，每個元素獨立驗證，無效元素直接跳過；
+    至少解析出一筆時回傳 {"ok": True, "records": [...]}，
+    前端會顯示預覽清單供使用者確認後新增。
+    全部失敗時回傳 {"ok": False, "error": ...}，由前端提示改用手動輸入。
     """
     text = post.get("text", "")
     if not isinstance(text, str) or not text.strip():
-        return {"ok": False, "error": "請輸入要解析的記帳陳述。"}
-    text = text.strip()[:512]
+        return {"ok": False, "error": "請輸入要解析的記帳內容。"}
+    text = text.strip()[:2000]
 
     cfg = load_ai_config()
     if not cfg["base_url"]:
@@ -364,37 +410,28 @@ def handle_ai_parse(post):
     if err:
         return {"ok": False, "error": err + "，請改用手動輸入。"}
 
-    obj = ai_extract_json_object(content)
-    if obj is None:
-        return {"ok": False, "error": "AI 回傳非 JSON 格式，請改用手動輸入。"}
+    arr = ai_extract_json_array(content)
+    if not isinstance(arr, list):
+        return {"ok": False, "error": "AI 回傳非 JSON 陣列格式，請改用手動輸入。"}
+    if not arr:
+        return {"ok": False, "error": "AI 未能解析出任何帳目，請檢查輸入內容。"}
 
-    rec_date = ai_validate_date(str(obj.get("date", "")))
-    if rec_date is None:
-        return {"ok": False, "error": "AI 回傳日期無效，請改用手動輸入。"}
+    records, errors = [], []
+    for obj in arr:
+        rec, rec_err = ai_parse_record(obj)
+        if rec is not None:
+            records.append(rec)
+        else:
+            errors.append(rec_err)
 
-    rec_type = ai_get_type(obj.get("type"))
-    if rec_type < 0:
-        return {"ok": False, "error": "AI 回傳收支類型無法辨識，請改用手動輸入。"}
+    if not records:
+        return {"ok": False, "error": (
+            f"AI 回傳的帳目皆驗證失敗（{errors[0]}），請改用手動輸入。")}
 
-    category = str(obj.get("category", "")).strip()[:32]
-    if not category:
-        return {"ok": False, "error": "AI 回傳分類為空，請改用手動輸入。"}
-
-    try:
-        amount = float(obj.get("amount"))
-    except (TypeError, ValueError):
-        return {"ok": False, "error": "AI 回傳金額格式錯誤，請改用手動輸入。"}
-    if amount <= 0.0 or amount >= 1e15:
-        return {"ok": False, "error": "AI 回傳金額超出範圍，請改用手動輸入。"}
-
-    note = str(obj.get("note", "")).strip()[:128]
-    return {"ok": True, "record": {
-        "date": rec_date,
-        "type": "income" if rec_type == 1 else "expense",
-        "category": category,
-        "amount": amount,
-        "note": note,
-    }}
+    result = {"ok": True, "records": records}
+    if errors:
+        result["skipped"] = len(errors)
+    return result
 
 
 # ----------------------------------------------------------------------
