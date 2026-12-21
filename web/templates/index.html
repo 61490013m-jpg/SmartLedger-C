@@ -47,6 +47,7 @@
             <button class="tab" data-tab="categories">分類管理</button>
             <button class="tab" data-tab="report">報表匯出</button>
             <button class="tab" data-tab="advice">AI 助手</button>
+            <button class="tab" data-tab="split">分帳</button>
         </nav>
 
         <!-- 分頁一：總覽（帳目列表＋圖表） -->
@@ -194,6 +195,91 @@
                 <pre class="report-preview" id="ai-query-answer" style="display:none;"></pre>
             </section>
         </div><!-- /page-advice -->
+
+        <!-- 分頁六：分帳（群組共同支出，與個人記帳完全獨立） -->
+        <div class="tab-page" id="page-split" style="display:none;">
+            <!-- 視圖一：群組列表 -->
+            <section class="panel" id="split-list-view">
+                <div class="panel-header">
+                    <h2>分帳群組</h2>
+                    <div class="panel-actions">
+                        <button class="btn btn-primary" id="btn-create-group">＋ 建立群組</button>
+                    </div>
+                </div>
+                <p class="hint">分帳資料獨立存放於 <code>data/shared/</code>，不影響個人帳目。建立群組後把邀請連結傳給好友（同一 WiFi／區域網路內），即可一起記共同支出。</p>
+                <p class="ai-status" id="split-status"></p>
+                <div class="group-grid" id="group-list">
+                    <!-- 由 JS 動態填入 -->
+                </div>
+                <div class="empty-state" id="group-empty" style="display:none;">
+                    尚未加入任何分帳群組，點擊「建立群組」開始。
+                </div>
+            </section>
+
+            <!-- 視圖二：群組詳情（預設隱藏） -->
+            <section class="panel" id="split-detail-view" style="display:none;">
+                <div class="panel-header">
+                    <h2 id="detail-group-name">群組</h2>
+                    <div class="panel-actions">
+                        <button class="btn" id="btn-detail-back">← 回群組列表</button>
+                        <button class="btn btn-primary" id="btn-add-expense">＋ 記一筆支出</button>
+                    </div>
+                </div>
+                <p class="ai-status" id="detail-status"></p>
+
+                <!-- 建立者限定：分享連結 -->
+                <div class="share-box" id="share-box" style="display:none;">
+                    <span class="share-label">邀請好友加入（同 WiFi／區網有效）</span>
+                    <div class="share-row">
+                        <input type="text" id="share-link" readonly>
+                        <button class="btn btn-small" id="btn-copy-link">複製</button>
+                    </div>
+                </div>
+
+                <div class="detail-columns">
+                    <!-- 左：成員與結算 -->
+                    <div class="detail-side">
+                        <div class="detail-block">
+                            <h3>成員</h3>
+                            <div class="member-chips" id="detail-members"></div>
+                        </div>
+                        <div class="detail-block">
+                            <h3>目前餘額</h3>
+                            <ul class="balance-list" id="detail-balances"></ul>
+                        </div>
+                        <div class="detail-block">
+                            <h3>結算建議</h3>
+                            <ul class="settle-list" id="detail-settlements"></ul>
+                        </div>
+                    </div>
+                    <!-- 右：支出列表 -->
+                    <div class="detail-main">
+                        <div class="detail-block">
+                            <h3>共同支出</h3>
+                            <div class="table-wrapper">
+                                <table class="expense-table">
+                                    <thead>
+                                        <tr>
+                                            <th>日期</th>
+                                            <th>分類</th>
+                                            <th>金額</th>
+                                            <th>付款人</th>
+                                            <th>分攤</th>
+                                            <th>備註</th>
+                                            <th>操作</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody id="detail-expenses"></tbody>
+                                </table>
+                            </div>
+                            <div class="empty-state" id="expense-empty" style="display:none;">
+                                目前沒有共同支出紀錄。
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </div><!-- /page-split -->
     </div>
 
     <!-- 新增/編輯 帳目的 Modal -->
@@ -252,6 +338,89 @@
                 <div class="form-actions">
                     <button type="button" class="btn" id="btn-cancel">取消</button>
                     <button type="submit" class="btn btn-primary">儲存</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 建立分帳群組 Modal -->
+    <div class="modal" id="group-modal" style="display:none;">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>建立分帳群組</h3>
+                <button class="btn-close" id="btn-group-close">×</button>
+            </div>
+            <form id="group-form">
+                <div class="form-group">
+                    <label>群組名稱</label>
+                    <input type="text" id="group-name" maxlength="32"
+                           placeholder="例：室友水電費" required>
+                </div>
+                <div class="form-group">
+                    <label>你的暱稱</label>
+                    <input type="text" id="group-owner-name" maxlength="32"
+                           placeholder="例：小陳" required>
+                </div>
+                <div class="form-actions">
+                    <button type="button" class="btn" id="btn-group-cancel">取消</button>
+                    <button type="submit" class="btn btn-primary">建立</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 新增共同支出 Modal -->
+    <div class="modal" id="expense-modal" style="display:none;">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>記一筆共同支出</h3>
+                <button class="btn-close" id="btn-expense-close">×</button>
+            </div>
+            <form id="expense-form">
+                <div class="form-group">
+                    <label>日期</label>
+                    <input type="date" id="expense-date" required>
+                </div>
+                <div class="form-group">
+                    <label>分類</label>
+                    <input type="text" id="expense-category" maxlength="32"
+                           placeholder="例：飲食" required list="expense-category-options">
+                    <datalist id="expense-category-options">
+                        <option value="飲食"></option>
+                        <option value="交通"></option>
+                        <option value="娛樂"></option>
+                        <option value="居住"></option>
+                        <option value="醫療"></option>
+                        <option value="購物"></option>
+                        <option value="其他"></option>
+                    </datalist>
+                </div>
+                <div class="form-group">
+                    <label>金額</label>
+                    <input type="number" id="expense-amount" step="0.01" min="0.01" required>
+                </div>
+                <div class="form-group">
+                    <label>誰付款？</label>
+                    <select id="expense-payer" required></select>
+                </div>
+                <div class="form-group">
+                    <label>分攤成員（平均拆分）</label>
+                    <div class="split-picker" id="expense-split-picker">
+                        <!-- 由 JS 動態填入勾選框 -->
+                    </div>
+                    <div class="split-picker-actions">
+                        <button type="button" class="btn btn-small" id="btn-split-all">全選</button>
+                        <button type="button" class="btn btn-small" id="btn-split-none">取消全選</button>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label>備註（選填）</label>
+                    <input type="text" id="expense-note" maxlength="128">
+                </div>
+                <p class="ai-status" id="expense-error"></p>
+                <div class="form-actions">
+                    <button type="button" class="btn" id="btn-expense-cancel">取消</button>
+                    <button type="submit" class="btn btn-primary">新增支出</button>
                 </div>
             </form>
         </div>

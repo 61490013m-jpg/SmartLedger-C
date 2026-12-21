@@ -83,10 +83,39 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("btn-auto-refresh").addEventListener("click", toggleAutoRefresh);
     document.getElementById("btn-refresh-now").addEventListener("click", refreshAll);
 
+    // 綁定事件：分帳（群組、支出 Modal）
+    document.getElementById("btn-create-group").addEventListener("click", openGroupModal);
+    document.getElementById("btn-group-close").addEventListener("click", closeGroupModal);
+    document.getElementById("btn-group-cancel").addEventListener("click", closeGroupModal);
+    document.getElementById("group-form").addEventListener("submit", handleCreateGroup);
+    document.getElementById("btn-detail-back").addEventListener("click", showGroupList);
+    document.getElementById("btn-add-expense").addEventListener("click", openExpenseModal);
+    document.getElementById("btn-expense-close").addEventListener("click", closeExpenseModal);
+    document.getElementById("btn-expense-cancel").addEventListener("click", closeExpenseModal);
+    document.getElementById("expense-form").addEventListener("submit", handleAddExpense);
+    document.getElementById("btn-split-all").addEventListener("click", () => setSplitChecks(true));
+    document.getElementById("btn-split-none").addEventListener("click", () => setSplitChecks(false));
+    document.getElementById("btn-copy-link").addEventListener("click", copyShareLink);
+    document.getElementById("group-modal").addEventListener("click", (e) => {
+        if (e.target.id === "group-modal") closeGroupModal();
+    });
+    document.getElementById("expense-modal").addEventListener("click", (e) => {
+        if (e.target.id === "expense-modal") closeExpenseModal();
+    });
+
     // 點擊 modal 外部關閉
     document.getElementById("record-modal").addEventListener("click", (e) => {
         if (e.target.id === "record-modal") closeModal();
     });
+
+    // 支援 URL hash 直達分頁（例：/#split、/#split/<群組id>）
+    const rawHash = location.hash.replace("#", "");
+    if (rawHash) {
+        const [tabName] = rawHash.split("/");
+        if (document.querySelector(`.tab[data-tab="${tabName}"]`)) {
+            switchTab(tabName);
+        }
+    }
 });
 
 // ----------------------------------------------------------------------
@@ -103,6 +132,15 @@ function switchTab(name) {
     // 切到各分頁時重新載入資料，確保與 C 版或其他分頁的變更同步
     if (name === "monthly") loadMonthly();
     if (name === "categories") loadCategories();
+    if (name === "split") {
+        // #split/<群組id>：直接開啟該群組詳情
+        const sub = location.hash.split("/")[1];
+        if (sub && /^\d+$/.test(sub)) {
+            openGroup(parseInt(sub, 10));
+        } else {
+            loadSplitGroups();
+        }
+    }
 }
 
 // ----------------------------------------------------------------------
@@ -930,4 +968,355 @@ function escapeHtml(str) {
     const div = document.createElement("div");
     div.textContent = str;
     return div.innerHTML;
+}
+// ----------------------------------------------------------------------
+// 分帳模組（群組共同支出，資料存於 data/shared/，與個人記帳獨立）
+// ----------------------------------------------------------------------
+
+// 身分儲存：{ "<group_id>": { member_id, owner_key? } }，存於 localStorage
+// owner_key 僅建立者擁有，用於刪除他人帳目與查看分享連結
+let currentGroupId = null;   // 目前開啟的群組
+let currentGroupDetail = null;
+
+function splitIdentities() {
+    try {
+        return JSON.parse(localStorage.getItem("splitIdentities") || "{}");
+    } catch (e) {
+        return {};
+    }
+}
+
+function saveSplitIdentity(groupId, identity) {
+    const store = splitIdentities();
+    store[groupId] = identity;
+    localStorage.setItem("splitIdentities", JSON.stringify(store));
+}
+
+function myIdentity(groupId) {
+    return splitIdentities()[groupId] || null;
+}
+
+function splitStatus(msg, isError) {
+    const el = document.getElementById("split-status");
+    el.textContent = msg || "";
+    el.className = "ai-status" + (isError ? " ai-error" : "");
+}
+
+function fmtNT(amount) {
+    return "NT$ " + Number(amount).toLocaleString("zh-TW", { minimumFractionDigits: 2 });
+}
+
+// ----- 群組列表 -----
+
+async function loadSplitGroups() {
+    showGroupList();
+    try {
+        const res = await fetch(`${API_BASE}/groups`);
+        const groups = await res.json();
+        renderGroupList(groups);
+    } catch (err) {
+        splitStatus("載入群組失敗：" + err.message, true);
+    }
+}
+
+function renderGroupList(groups) {
+    const listEl = document.getElementById("group-list");
+    const emptyEl = document.getElementById("group-empty");
+    splitStatus("");
+
+    if (!groups.length) {
+        listEl.innerHTML = "";
+        emptyEl.style.display = "block";
+        return;
+    }
+    emptyEl.style.display = "none";
+
+    const identities = splitIdentities();
+    listEl.innerHTML = groups.map(g => {
+        const identity = identities[g.group_id];
+        const badge = identity
+            ? (identity.owner_key
+                ? `<span class="chip chip-owner">建立者</span>`
+                : `<span class="chip chip-joined">已加入</span>`)
+            : "";
+        return `
+            <div class="group-card" onclick="openGroup(${g.group_id})">
+                <div class="group-card-name">${escapeHtml(g.name)}</div>
+                <div class="group-card-meta">${g.member_count} 位成員・建立於 ${escapeHtml(g.created_at)}</div>
+                ${badge}
+            </div>`;
+    }).join("");
+}
+
+function showGroupList() {
+    currentGroupId = null;
+    currentGroupDetail = null;
+    document.getElementById("split-detail-view").style.display = "none";
+    document.getElementById("split-list-view").style.display = "block";
+}
+
+// ----- 建立群組 -----
+
+function openGroupModal() {
+    document.getElementById("group-form").reset();
+    document.getElementById("group-modal").style.display = "flex";
+    document.getElementById("group-name").focus();
+}
+
+function closeGroupModal() {
+    document.getElementById("group-modal").style.display = "none";
+}
+
+async function handleCreateGroup(e) {
+    e.preventDefault();
+    const name = document.getElementById("group-name").value.trim();
+    const ownerName = document.getElementById("group-owner-name").value.trim();
+    if (!name || !ownerName) return;
+
+    try {
+        const res = await fetch(`${API_BASE}/groups`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name, owner_name: ownerName }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "建立失敗");
+
+        // 保存建立者身分（含 owner_key，僅此一次機會）
+        saveSplitIdentity(data.group.group_id, {
+            member_id: data.member.member_id,
+            owner_key: data.group.owner_key,
+        });
+        closeGroupModal();
+        await loadSplitGroups();
+        openGroup(data.group.group_id);
+    } catch (err) {
+        splitStatus("建立群組失敗：" + err.message, true);
+    }
+}
+
+// ----- 群組詳情 -----
+
+async function openGroup(groupId) {
+    const identity = myIdentity(groupId);
+    if (!identity) {
+        splitStatus("你尚未加入此群組，請先透過好友的邀請連結加入。", true);
+        return;
+    }
+
+    try {
+        const qs = identity.owner_key
+            ? `?owner_key=${encodeURIComponent(identity.owner_key)}` : "";
+        const res = await fetch(`${API_BASE}/groups/${groupId}${qs}`);
+        if (!res.ok) throw new Error("群組不存在");
+        currentGroupDetail = await res.json();
+        currentGroupId = groupId;
+
+        document.getElementById("split-list-view").style.display = "none";
+        document.getElementById("split-detail-view").style.display = "block";
+        renderGroupDetail();
+    } catch (err) {
+        splitStatus("載入群組失敗：" + err.message, true);
+    }
+}
+
+function memberName(memberId) {
+    const m = (currentGroupDetail?.members || [])
+        .find(m => m.member_id === memberId);
+    return m ? m.name : memberId;
+}
+
+function renderGroupDetail() {
+    const d = currentGroupDetail;
+    if (!d) return;
+    const identity = myIdentity(currentGroupId);
+    document.getElementById("detail-status").textContent = "";
+
+    document.getElementById("detail-group-name").textContent =
+        d.name + (d.is_owner ? "（建立者）" : "");
+
+    // 分享連結：僅建立者可見
+    const shareBox = document.getElementById("share-box");
+    if (d.token) {
+        const link = `${window.location.origin}/join/${d.token}`;
+        document.getElementById("share-link").value = link;
+        shareBox.style.display = "block";
+    } else {
+        shareBox.style.display = "none";
+    }
+
+    // 成員 chips（建立者加特別標記）
+    document.getElementById("detail-members").innerHTML = d.members.map(m => {
+        const isOwner = m.member_id === d.owner_member_id;
+        const isMe = identity && m.member_id === identity.member_id;
+        const cls = isMe ? "chip chip-me" : (isOwner ? "chip chip-owner" : "chip");
+        const label = m.name + (isOwner ? " 👑" : "") + (isMe ? "（你）" : "");
+        return `<span class="${cls}">${escapeHtml(label)}</span>`;
+    }).join("");
+
+    // 餘額列表：正＝應收（綠）、負＝應付（紅）
+    document.getElementById("detail-balances").innerHTML =
+        d.members.map(m => {
+            const b = d.balances[m.member_id] || 0;
+            const cls = b > 0.005 ? "balance-positive"
+                      : (b < -0.005 ? "balance-negative" : "");
+            const text = b > 0.005 ? `應收 ${fmtNT(b)}`
+                       : (b < -0.005 ? `應付 ${fmtNT(-b)}` : "已結清");
+            return `<li><span>${escapeHtml(m.name)}</span><span class="${cls}">${text}</span></li>`;
+        }).join("");
+
+    // 結算建議：最少筆數轉帳
+    const settleEl = document.getElementById("detail-settlements");
+    if (!d.settlements.length) {
+        settleEl.innerHTML = `<li class="settle-none">所有人已結清，無需轉帳 🎉</li>`;
+    } else {
+        settleEl.innerHTML = d.settlements.map(s =>
+            `<li><span>${escapeHtml(memberName(s.from))}</span>` +
+            `<span>→ ${escapeHtml(memberName(s.to))}：${fmtNT(s.amount)}</span></li>`
+        ).join("");
+    }
+
+    renderExpenseTable();
+}
+
+function renderExpenseTable() {
+    const d = currentGroupDetail;
+    const identity = myIdentity(currentGroupId);
+    const tbody = document.getElementById("detail-expenses");
+    const emptyEl = document.getElementById("expense-empty");
+
+    if (!d.expenses.length) {
+        tbody.innerHTML = "";
+        emptyEl.style.display = "block";
+        return;
+    }
+    emptyEl.style.display = "none";
+
+    tbody.innerHTML = d.expenses.map(e => {
+        // 刪除權限：建立者（owner_key）或新增者本人
+        const canDelete = d.is_owner ||
+            (identity && e.created_by === identity.member_id);
+        const delBtn = canDelete
+            ? `<button class="btn btn-sm btn-delete" onclick="deleteGroupExpense(${e.expense_id})">刪除</button>`
+            : "";
+        const splitNames = e.splits.map(memberName).join("、");
+        return `
+            <tr>
+                <td>${e.date}</td>
+                <td>${escapeHtml(e.category)}</td>
+                <td class="amount-cell type-expense">${fmtNT(e.amount)}</td>
+                <td>${escapeHtml(memberName(e.payer_id))}</td>
+                <td>${escapeHtml(splitNames)}</td>
+                <td>${escapeHtml(e.note)}</td>
+                <td>${delBtn}</td>
+            </tr>`;
+    }).join("");
+}
+
+// ----- 新增支出 -----
+
+function openExpenseModal() {
+    const d = currentGroupDetail;
+    if (!d) return;
+    const form = document.getElementById("expense-form");
+    form.reset();
+    document.getElementById("expense-error").textContent = "";
+    document.getElementById("expense-date").value =
+        new Date().toISOString().slice(0, 10);
+
+    // 付款人下拉選單
+    document.getElementById("expense-payer").innerHTML = d.members.map(m =>
+        `<option value="${m.member_id}">${escapeHtml(m.name)}</option>`).join("");
+
+    // 分攤成員勾選框（預設全選）
+    document.getElementById("expense-split-picker").innerHTML = d.members.map(m => `
+        <label class="split-check">
+            <input type="checkbox" value="${m.member_id}" checked>
+            ${escapeHtml(m.name)}
+        </label>`).join("");
+
+    document.getElementById("expense-modal").style.display = "flex";
+}
+
+function closeExpenseModal() {
+    document.getElementById("expense-modal").style.display = "none";
+}
+
+function setSplitChecks(checked) {
+    document.querySelectorAll("#expense-split-picker input")
+        .forEach(cb => { cb.checked = checked; });
+}
+
+async function handleAddExpense(e) {
+    e.preventDefault();
+    const identity = myIdentity(currentGroupId);
+    if (!identity || !currentGroupId) return;
+
+    const splitIds = Array.from(
+        document.querySelectorAll("#expense-split-picker input:checked")
+    ).map(cb => cb.value);
+
+    const payload = {
+        date: document.getElementById("expense-date").value,
+        category: document.getElementById("expense-category").value.trim(),
+        amount: parseFloat(document.getElementById("expense-amount").value),
+        payer_id: document.getElementById("expense-payer").value,
+        split_ids: splitIds,
+        note: document.getElementById("expense-note").value.trim(),
+        member_id: identity.member_id,
+    };
+
+    try {
+        const res = await fetch(`${API_BASE}/groups/${currentGroupId}/expenses`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "新增失敗");
+        closeExpenseModal();
+        await openGroup(currentGroupId);   // 重新載入詳情以更新餘額
+    } catch (err) {
+        document.getElementById("expense-error").textContent = err.message;
+    }
+}
+
+// ----- 刪除支出 -----
+
+async function deleteGroupExpense(expenseId) {
+    if (!confirm("確定要刪除這筆共同支出？")) return;
+    const identity = myIdentity(currentGroupId);
+    if (!identity) return;
+
+    // 建立者用 owner_key 刪（可刪任何人的），本人用 member_id 刪自己的
+    const qs = identity.owner_key
+        ? `owner_key=${encodeURIComponent(identity.owner_key)}`
+        : `member_id=${encodeURIComponent(identity.member_id)}`;
+    try {
+        const res = await fetch(
+            `${API_BASE}/groups/${currentGroupId}/expenses/${expenseId}?${qs}`,
+            { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "刪除失敗");
+        await openGroup(currentGroupId);
+    } catch (err) {
+        alert("刪除失敗：" + err.message);
+    }
+}
+
+// ----- 複製分享連結 -----
+
+async function copyShareLink() {
+    const input = document.getElementById("share-link");
+    const btn = document.getElementById("btn-copy-link");
+    try {
+        await navigator.clipboard.writeText(input.value);
+        btn.textContent = "已複製！";
+        setTimeout(() => { btn.textContent = "複製"; }, 1500);
+    } catch (e) {
+        input.select();
+        document.execCommand("copy");
+        btn.textContent = "已複製！";
+        setTimeout(() => { btn.textContent = "複製"; }, 1500);
+    }
 }

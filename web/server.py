@@ -21,6 +21,8 @@ from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs
 
+import split_store  # 分帳（群組共同支出）資料模組，與個人記帳完全獨立
+
 # 路徑設定：web/server.py 的上層是專案根目錄
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(BASE_DIR, "data")
@@ -691,6 +693,50 @@ class LedgerHandler(BaseHTTPRequestHandler):
                             "report": text})
             return
 
+        # ===== 分帳 API（資料存於 data/shared/，與個人記帳無關） =====
+        if path == "/api/groups":
+            self._send_json(split_store.list_groups())
+            return
+
+        if path.startswith("/api/groups/"):
+            parts = path.split("/")
+            # /api/groups/<gid> 或 /api/groups/<gid>/expenses
+            if len(parts) >= 4 and parts[3].isdigit():
+                gid = int(parts[3])
+                if len(parts) == 4:
+                    owner_key = parse_qs(parsed.query).get("owner_key", [None])[0]
+                    detail = split_store.get_group_detail(gid, owner_key)
+                    if detail is None:
+                        self._send_json({"error": "Group not found"}, 404)
+                    else:
+                        self._send_json(detail)
+                    return
+                self.send_error(404, "Not found")
+                return
+
+        if path.startswith("/api/join/"):
+            token = path[len("/api/join/"):]
+            group = split_store.find_group_by_token(token)
+            if group is None:
+                self._send_json({"error": "Share link is invalid"}, 404)
+                return
+            members = [m for m in split_store.load_members()
+                       if m["group_id"] == group["group_id"]]
+            self._send_json({
+                "group_id": group["group_id"],
+                "name": group["name"],
+                "members": [{"member_id": m["member_id"], "name": m["name"]}
+                            for m in members],
+            })
+            return
+
+        # 加入頁面：好友開啟分享連結 /join/<token> 時服務
+        if path.startswith("/join/"):
+            self._send_file(
+                os.path.join(WEB_DIR, "templates", "join.html"),
+                "text/html; charset=utf-8")
+            return
+
         # 靜態檔案
         if path == "/" or path == "/index.html":
             self._send_file(
@@ -741,6 +787,51 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(handle_ai_query(data, load_records()))
             return
+
+        # ===== 分帳 API =====
+        if parsed.path == "/api/groups":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            result, err = split_store.create_group(
+                data.get("name", ""), data.get("owner_name", ""))
+            if err:
+                self._send_json({"error": err}, 400)
+                return
+            self._send_json(result, 201)
+            return
+
+        if parsed.path.startswith("/api/join/"):
+            token = parsed.path[len("/api/join/"):]
+            if split_store.find_group_by_token(token) is None:
+                self._send_json({"error": "Share link is invalid"}, 404)
+                return
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            result, err = split_store.join_by_token(token, data.get("name", ""))
+            if err:
+                self._send_json({"error": err}, 400)
+                return
+            self._send_json(result, 201)
+            return
+
+        if parsed.path.startswith("/api/groups/") and \
+                parsed.path.endswith("/expenses"):
+            parts = parsed.path.split("/")
+            if len(parts) >= 5 and parts[3].isdigit():
+                data = self._read_body()
+                if data is None:
+                    self._send_json({"error": "Invalid JSON"}, 400)
+                    return
+                expense, err = split_store.add_expense(int(parts[3]), data)
+                if err:
+                    self._send_json({"error": err}, 400)
+                    return
+                self._send_json({"ok": True, "expense": expense}, 201)
+                return
 
         if parsed.path != "/api/records":
             self.send_error(404, "Not found")
@@ -831,6 +922,23 @@ class LedgerHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/categories":
             self._handle_categories_delete()
             return
+
+        # 刪除分帳支出：路徑 /api/groups/<gid>/expenses/<eid>
+        # ?member_id=...（新增者本人）或 ?owner_key=...（建立者）
+        if parsed.path.startswith("/api/groups/") and \
+                "/expenses/" in parsed.path:
+            parts = parsed.path.split("/")
+            if len(parts) >= 6 and parts[3].isdigit() and parts[5].isdigit():
+                qs = parse_qs(parsed.query)
+                member_id = qs.get("member_id", [None])[0]
+                owner_key = qs.get("owner_key", [None])[0]
+                ok, err = split_store.delete_expense(
+                    int(parts[3]), int(parts[5]), member_id, owner_key)
+                if not ok:
+                    self._send_json({"error": err}, 403)
+                    return
+                self._send_json({"ok": True})
+                return
 
         if not parsed.path.startswith("/api/records/"):
             self.send_error(404, "Not found")

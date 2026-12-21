@@ -929,6 +929,255 @@ footer {
     font-size: 0.82rem;
 }
 
+/* ===== 分帳（群組共同支出） ===== */
+
+/* 群組卡片列表 */
+.group-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: 14px;
+    margin-top: 8px;
+}
+
+.group-card {
+    background: var(--surface);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    padding: 18px 20px;
+    cursor: pointer;
+    transition: box-shadow 0.2s ease, transform 0.2s ease;
+    box-shadow: var(--shadow-sm);
+}
+
+.group-card:hover {
+    box-shadow: var(--shadow-md);
+    transform: translateY(-2px);
+}
+
+.group-card-name {
+    font-size: 1.05rem;
+    font-weight: 600;
+    color: var(--text-primary);
+    margin-bottom: 6px;
+}
+
+.group-card-meta {
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+    margin-bottom: 10px;
+}
+
+/* 成員／身分 chips */
+.chip {
+    display: inline-block;
+    background: var(--fill);
+    color: var(--text-primary);
+    border-radius: 999px;
+    padding: 4px 12px;
+    font-size: 0.82rem;
+    margin: 3px 4px 3px 0;
+}
+
+.chip-owner {
+    background: rgba(0, 113, 227, 0.12);
+    color: var(--accent);
+    font-weight: 600;
+}
+
+.chip-joined {
+    background: rgba(36, 138, 61, 0.12);
+    color: var(--green);
+}
+
+.chip-me {
+    background: rgba(0, 113, 227, 0.12);
+    color: var(--accent);
+    font-weight: 600;
+    border: 1px solid rgba(0, 113, 227, 0.35);
+}
+
+/* 分享連結（僅建立者可見） */
+.share-box {
+    background: rgba(0, 113, 227, 0.06);
+    border: 1px solid rgba(0, 113, 227, 0.2);
+    border-radius: var(--radius-md);
+    padding: 14px 18px;
+    margin-bottom: 20px;
+}
+
+.share-label {
+    display: block;
+    font-size: 0.82rem;
+    color: var(--accent);
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.share-row {
+    display: flex;
+    gap: 8px;
+}
+
+.share-row input {
+    flex: 1;
+    min-width: 0;
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-sm);
+    padding: 8px 12px;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    background: var(--surface);
+}
+
+/* 詳情雙欄版面（minmax(0,1fr)＋min-width:0：防止寬表格撐破軌道造成水平溢位） */
+.detail-columns {
+    display: grid;
+    grid-template-columns: 300px minmax(0, 1fr);
+    gap: 20px;
+    align-items: start;
+}
+
+.detail-columns > * {
+    min-width: 0;
+}
+
+.detail-block {
+    background: var(--surface);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    padding: 16px 18px;
+    margin-bottom: 16px;
+}
+
+.detail-block h3 {
+    font-size: 0.9rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 12px;
+    text-transform: none;
+}
+
+/* 餘額與結算列表 */
+.balance-list,
+.settle-list {
+    list-style: none;
+}
+
+.balance-list li,
+.settle-list li {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--separator);
+    font-size: 0.9rem;
+}
+
+.balance-list li:last-child,
+.settle-list li:last-child {
+    border-bottom: none;
+}
+
+.balance-positive { color: var(--green); font-weight: 600; }
+.balance-negative { color: var(--red); font-weight: 600; }
+
+.settle-none {
+    color: var(--text-secondary);
+    justify-content: center !important;
+}
+
+/* 支出表格（詳情頁用，可橫向捲動） */
+.expense-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.88rem;
+}
+
+.expense-table th {
+    text-align: left;
+    color: var(--text-tertiary);
+    font-weight: 500;
+    font-size: 0.78rem;
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--separator);
+}
+
+.expense-table td {
+    padding: 9px 8px;
+    border-bottom: 1px solid var(--separator);
+    color: var(--text-primary);
+}
+
+.expense-table tr:last-child td {
+    border-bottom: none;
+}
+
+/* 分攤成員勾選框 */
+.split-picker {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.split-check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--fill);
+    border-radius: 999px;
+    padding: 6px 14px;
+    font-size: 0.85rem;
+    cursor: pointer;
+    user-select: none;
+}
+
+.split-check input {
+    accent-color: var(--accent);
+}
+
+.split-picker-actions {
+    margin-top: 10px;
+    display: flex;
+    gap: 8px;
+}
+
+.btn-block {
+    display: block;
+    width: 100%;
+    text-align: center;
+    text-decoration: none;
+}
+
+/* ===== 加入頁（/join/<token>） ===== */
+
+.join-container {
+    max-width: 480px;
+}
+
+.join-header {
+    text-align: center;
+    margin-bottom: 24px;
+}
+
+.join-ok {
+    color: var(--green);
+    font-weight: 600;
+    text-align: center;
+    margin-bottom: 16px;
+}
+
+.join-result .btn {
+    margin-top: 4px;
+}
+
+/* 分帳 RWD：小時單欄 */
+@media (max-width: 900px) {
+    .detail-columns {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
 /* ===== 捲軸（極簡風格） ===== */
 ::-webkit-scrollbar {
     width: 8px;
