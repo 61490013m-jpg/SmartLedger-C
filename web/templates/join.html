@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>加入分帳群組 — SmartLedger-C</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container join-container">
+        <header class="join-header">
+            <h1>SmartLedger-C</h1>
+            <p class="subtitle">分帳群組邀請</p>
+        </header>
+
+        <!-- 加入表單（預設顯示） -->
+        <section class="panel join-panel" id="join-panel">
+            <div class="panel-header">
+                <h2 id="join-title">載入中...</h2>
+            </div>
+            <p class="hint" id="join-hint">正在確認分享連結...</p>
+            <form id="join-form" style="display:none;">
+                <div class="form-group">
+                    <label>你的暱稱</label>
+                    <input type="text" id="join-name" maxlength="32"
+                           placeholder="例：小華" required>
+                </div>
+                <div class="member-chips" id="join-members"></div>
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-primary btn-block">加入群組</button>
+                </div>
+            </form>
+            <div class="join-result" id="join-result" style="display:none;"></div>
+        </section>
+    </div>
+
+    <script>
+    // 加入頁：從 URL /join/<token> 取 token，向後端確認群組後讓好友填暱稱加入
+    const pathParts = window.location.pathname.split("/").filter(Boolean);
+    const token = pathParts[1] || "";
+
+    const titleEl = document.getElementById("join-title");
+    const hintEl = document.getElementById("join-hint");
+    const formEl = document.getElementById("join-form");
+    const membersEl = document.getElementById("join-members");
+    const resultEl = document.getElementById("join-result");
+
+    function esc(s) {
+        const d = document.createElement("div");
+        d.textContent = String(s == null ? "" : s);
+        return d.innerHTML;
+    }
+
+    async function init() {
+        if (!token) {
+            titleEl.textContent = "連結無效";
+            hintEl.textContent = "缺少邀請碼，請向分帳群組建立者索取完整連結。";
+            return;
+        }
+        try {
+            const res = await fetch("/api/join/" + encodeURIComponent(token));
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "無法載入群組");
+
+            titleEl.textContent = "加入「" + data.name + "」";
+            hintEl.textContent = "目前成員 " + data.members.length + " 人，填入暱稱即可加入並一起分帳。";
+            membersEl.innerHTML = data.members.map(m =>
+                `<span class="chip">${esc(m.name)}</span>`).join("");
+            formEl.style.display = "block";
+        } catch (err) {
+            titleEl.textContent = "連結無效";
+            hintEl.textContent = "此分享連結已失效：" + err.message;
+        }
+    }
+
+    formEl.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const name = document.getElementById("join-name").value.trim();
+        if (!name) return;
+        try {
+            const res = await fetch("/api/join/" + encodeURIComponent(token), {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name }),
+            });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || "加入失敗");
+
+            // 身分存入 localStorage，回首頁「分帳」頁即可看到群組
+            const store = JSON.parse(localStorage.getItem("splitIdentities") || "{}");
+            store[data.group.group_id] = { member_id: data.member.member_id };
+            localStorage.setItem("splitIdentities", JSON.stringify(store));
+
+            formEl.style.display = "none";
+            hintEl.style.display = "none";
+            membersEl.innerHTML = "";
+            resultEl.style.display = "block";
+            resultEl.innerHTML =
+                `<p class="join-ok">已加入「${esc(data.group.name)}」！</p>` +
+                `<a class="btn btn-primary btn-block" href="/">前往分帳頁面</a>`;
+        } catch (err) {
+            alert("加入失敗：" + err.message);
+        }
+    });
+
+    init();
+    </script>
+</body>
+</html>
