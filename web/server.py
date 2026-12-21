@@ -36,6 +36,16 @@ DEFAULT_CATEGORIES = ["飲食", "交通", "娛樂", "居住", "醫療", "購物"
 CATEGORIES_PATH = os.path.join(DATA_DIR, "categories.txt")
 MAX_CATEGORIES = 32
 
+# 分類圖示（emoji）：Web 版專用檔 data/category_icons.json，
+# C 版不會讀取此檔，不影響 categories.txt 的互通性。
+CATEGORY_ICONS_PATH = os.path.join(DATA_DIR, "category_icons.json")
+
+# 8 個預設分類的預設圖示（前端亦有一份相同對照作為 fallback）
+DEFAULT_CATEGORY_ICONS = {
+    "飲食": "🍜", "交通": "🚌", "娛樂": "🎮", "居住": "🏠",
+    "醫療": "💊", "購物": "🛍️", "薪資": "💰", "其他": "📌",
+}
+
 # AI 設定檔：優先順序 環境變數 > web/ai_config.json（已 gitignore）> include/config.h（已 gitignore）
 AI_CONFIG_JSON = os.path.join(WEB_DIR, "ai_config.json")
 C_CONFIG_H = os.path.join(BASE_DIR, "include", "config.h")
@@ -119,6 +129,35 @@ def save_categories(categories):
     with open(CATEGORIES_PATH, "w", encoding="utf-8") as f:
         for name in categories:
             f.write(name + "\n")
+
+
+def load_category_icons():
+    """讀取 category_icons.json（分類名 → emoji）；檔案缺漏回傳空 dict。"""
+    if not os.path.exists(CATEGORY_ICONS_PATH):
+        return {}
+    try:
+        with open(CATEGORY_ICONS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return {}
+        return {str(k): str(v) for k, v in data.items() if k and v}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def save_category_icons(icons):
+    """將圖示對照寫入 category_icons.json（UTF-8、可讀格式）。"""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(CATEGORY_ICONS_PATH, "w", encoding="utf-8") as f:
+        json.dump(icons, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def merged_category_icons(categories):
+    """預設圖示＋自訂圖示合併後，只保留仍存在的分類（清除孤兒圖示）。"""
+    icons = dict(DEFAULT_CATEGORY_ICONS)
+    icons.update(load_category_icons())
+    return {c: icon for c, icon in icons.items() if c in categories}
 
 
 def monthly_stats(records):
@@ -630,6 +669,12 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json(load_categories())
             return
 
+        # API：分類圖示（預設＋自訂合併，僅含仍存在的分類）
+        if path == "/api/category_icons":
+            self._send_json({"ok": True,
+                             "icons": merged_category_icons(load_categories())})
+            return
+
         # API：報表匯出（對應 C 版選項 9，寫入 data/report.txt）
         if path == "/api/report":
             records = load_records()
@@ -721,6 +766,36 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         parsed = urlparse(self.path)
+
+        # 修改分類圖示：body {"name": "旅行", "icon": "✈️"}；icon 空字串＝移除自訂圖示
+        if parsed.path == "/api/category_icons":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+
+            name = str(data.get("name", "")).strip()
+            icon = str(data.get("icon", "")).strip()
+            if not name:
+                self._send_json({"error": "Category name required"}, 400)
+                return
+            if name not in load_categories():
+                self._send_json({"error": "Category not found"}, 404)
+                return
+            if len(icon) > 8:
+                self._send_json({"error": "Icon too long (max 8)"}, 400)
+                return
+
+            icons = load_category_icons()
+            if icon:
+                icons[name] = icon
+            else:
+                icons.pop(name, None)
+            save_category_icons(icons)
+            self._send_json({"ok": True,
+                             "icons": merged_category_icons(load_categories())})
+            return
+
         if not parsed.path.startswith("/api/records/"):
             self.send_error(404, "Not found")
             return
@@ -781,7 +856,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------------
 
     def _handle_categories_post(self):
-        """新增一個分類：body {"name": "旅行"}。"""
+        """新增一個分類：body {"name": "旅行", "icon": "✈️"}（icon 可省略）。"""
         data = self._read_body()
         if data is None:
             self._send_json({"error": "Invalid JSON"}, 400)
@@ -805,6 +880,14 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
         categories.append(name)
         save_categories(categories)
+
+        # 有附圖示一併寫入（限短字串，前端僅從固定選板送出）
+        icon = str(data.get("icon", "")).strip()
+        if icon and len(icon) <= 8:
+            icons = load_category_icons()
+            icons[name] = icon
+            save_category_icons(icons)
+
         self._send_json({"ok": True, "categories": categories}, 201)
 
     def _handle_categories_delete(self):
@@ -826,6 +909,13 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
         categories.remove(name)
         save_categories(categories)
+
+        # 一併清除該分類的自訂圖示（預設圖示會隨分類消失自動不顯示）
+        icons = load_category_icons()
+        if name in icons:
+            del icons[name]
+            save_category_icons(icons)
+
         self._send_json({"ok": True, "categories": categories})
 
     # ------------------------------------------------------------------

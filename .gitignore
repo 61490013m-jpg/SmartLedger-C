@@ -6,6 +6,7 @@
 
 # 個人測試資料與機密設定（依 README 規範不得提交）
 data/records.csv
+data/category_icons.json
 include/config.h
 web/ai_config.json
 opencode.jsonc
