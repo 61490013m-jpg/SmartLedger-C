@@ -50,6 +50,15 @@ document.addEventListener("DOMContentLoaded", () => {
     // 綁定事件：報表
     document.getElementById("btn-export-report").addEventListener("click", exportReport);
 
+    // 綁定事件：AI 智能記帳
+    document.getElementById("btn-ai-parse").addEventListener("click", handleAiParse);
+    document.getElementById("ai-input").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            handleAiParse();
+        }
+    });
+
     // 綁定事件：自動更新
     document.getElementById("btn-auto-refresh").addEventListener("click", toggleAutoRefresh);
     document.getElementById("btn-refresh-now").addEventListener("click", refreshAll);
@@ -482,6 +491,85 @@ async function exportReport() {
 }
 
 // ----------------------------------------------------------------------
+// AI 智能記帳（呼叫 /api/ai-parse，解析成功自動填入表單）
+// ----------------------------------------------------------------------
+
+// AI 可能回傳的同義分類 → 對應到共用分類清單（降低無法對應的機率）
+const AI_CATEGORY_SYNONYMS = {
+    "餐飲": "飲食", "食物": "飲食", "餐費": "飲食", "吃喝": "飲食",
+    "Food": "飲食", "Dining": "飲食",
+    "車資": "交通", "Transport": "交通",
+    "遊樂": "娛樂", "玩樂": "娛樂", "Fun": "娛樂",
+    "房租": "居住", "Housing": "居住",
+    "看診": "醫療", "醫藥": "醫療", "Medical": "醫療",
+    "消費": "購物", "採購": "購物", "Shopping": "購物",
+    "薪水": "薪資", "Salary": "薪資",
+};
+
+function mapAiCategory(cat) {
+    if (categories.includes(cat)) return cat;
+    const mapped = AI_CATEGORY_SYNONYMS[cat];
+    if (mapped && categories.includes(mapped)) return mapped;
+    // 真的無法對應時退回「其他」，讓使用者確認時可自行調整
+    return categories.includes("其他") ? "其他" : categories[0];
+}
+
+async function handleAiParse() {
+    const input = document.getElementById("ai-input");
+    const btn = document.getElementById("btn-ai-parse");
+    const text = input.value.trim();
+    if (!text) {
+        setAiStatus("請輸入記帳陳述，例如：「今天晚餐花 350 元吃火鍋」。", "error");
+        return;
+    }
+
+    btn.disabled = true;
+    setAiStatus("AI 解析中…（推理模型約需數秒至數十秒）", "loading");
+
+    try {
+        const resp = await fetch(`${API_BASE}/ai-parse`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text }),
+        });
+        const data = await resp.json();
+        if (data.ok && data.record) {
+            const hint = fillFormFromAi(data.record);
+            setAiStatus("✅ 解析成功，已自動填入表單，確認無誤後按「儲存」。" + hint, "success");
+        } else {
+            // 離線安全機制：解析失敗只提示，不影響手動輸入
+            setAiStatus(data.error || "AI 解析失敗，請改用手動輸入。", "error");
+        }
+    } catch (err) {
+        setAiStatus("無法連線伺服器，請確認伺服器是否運行中，或改用手動輸入。", "error");
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+// 將解析結果填入表單；回傳需要提醒使用者的字串（可為空）
+function fillFormFromAi(rec) {
+    document.getElementById("form-date").value = rec.date;
+    const typeValue = rec.type === "income" ? "1" : "0";
+    const radio = document.querySelector(`input[name="form-type"][value="${typeValue}"]`);
+    if (radio) radio.checked = true;
+
+    const mapped = mapAiCategory(rec.category);
+    document.getElementById("form-category").value = mapped;
+    document.getElementById("form-amount").value = rec.amount;
+    document.getElementById("form-note").value = rec.note;
+
+    return mapped === rec.category ? "" :
+        `（分類「${rec.category}」不在清單中，已改為「${mapped}」，可手動調整）`;
+}
+
+function setAiStatus(msg, kind) {
+    const el = document.getElementById("ai-status");
+    el.textContent = msg;
+    el.className = "ai-status" + (kind ? " ai-" + kind : "");
+}
+
+// ----------------------------------------------------------------------
 // Modal 控制
 // ----------------------------------------------------------------------
 
@@ -492,6 +580,8 @@ function openModal(record = null) {
 
     form.reset();
     document.getElementById("form-id").value = "";
+    document.getElementById("ai-input").value = "";
+    setAiStatus("", "");
 
     if (record) {
         title.textContent = "編輯帳目";
