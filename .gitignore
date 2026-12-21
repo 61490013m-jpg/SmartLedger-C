@@ -1,8 +1,8 @@
-# 編譯產物
+# 編譯產物（錨定根目錄，避免誤匹配 SmartLedger.app 內執行檔）
 *.o
 *.exe
 *.a
-smartledger
+/smartledger
 
 # 個人測試資料與機密設定（依 README 規範不得提交）
 data/records.csv
@@ -12,3 +12,7 @@ opencode.jsonc
 
 # 系統檔案
 .DS_Store
+
+# App 啟動器執行時產生
+.server.log
+.server.pid
