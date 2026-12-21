@@ -53,14 +53,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // 綁定事件：AI 財務健檢
     document.getElementById("btn-ai-advice").addEventListener("click", handleAiAdvice);
 
-    // 綁定事件：AI 智能記帳
+    // 綁定事件：AI 智能記帳（多行輸入以 Enter 換行，點按鈕解析）
     document.getElementById("btn-ai-parse").addEventListener("click", handleAiParse);
-    document.getElementById("ai-input").addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-            e.preventDefault();
-            handleAiParse();
-        }
-    });
 
     // 綁定事件：自動更新
     document.getElementById("btn-auto-refresh").addEventListener("click", toggleAutoRefresh);
@@ -494,7 +488,7 @@ async function exportReport() {
 }
 
 // ----------------------------------------------------------------------
-// AI 智能記帳（呼叫 /api/ai-parse，解析成功自動填入表單）
+// AI 智能記帳（呼叫 /api/ai-parse，批量解析後預覽確認新增）
 // ----------------------------------------------------------------------
 
 // AI 可能回傳的同義分類 → 對應到共用分類清單（降低無法對應的機率）
@@ -517,16 +511,21 @@ function mapAiCategory(cat) {
     return categories.includes("其他") ? "其他" : categories[0];
 }
 
+// 目前預覽中的批量解析結果（確認新增前暫存於前端）
+let batchRecords = [];
+let batchSkipped = 0;
+
 async function handleAiParse() {
     const input = document.getElementById("ai-input");
     const btn = document.getElementById("btn-ai-parse");
     const text = input.value.trim();
     if (!text) {
-        setAiStatus("請輸入記帳陳述，例如：「今天晚餐花 350 元吃火鍋」。", "error");
+        setAiStatus("請輸入記帳內容，例如：「午餐：350 麥當勞」（每行一筆，可多行批量）。", "error");
         return;
     }
 
     btn.disabled = true;
+    hideBatchPreview();
     setAiStatus("AI 解析中…（推理模型約需數秒至數十秒）", "loading");
 
     try {
@@ -536,9 +535,8 @@ async function handleAiParse() {
             body: JSON.stringify({ text }),
         });
         const data = await resp.json();
-        if (data.ok && data.record) {
-            const hint = fillFormFromAi(data.record);
-            setAiStatus("✅ 解析成功，已自動填入表單，確認無誤後按「儲存」。" + hint, "success");
+        if (data.ok && Array.isArray(data.records) && data.records.length) {
+            showBatchPreview(data.records, data.skipped || 0);
         } else {
             // 離線安全機制：解析失敗只提示，不影響手動輸入
             setAiStatus(data.error || "AI 解析失敗，請改用手動輸入。", "error");
@@ -550,20 +548,93 @@ async function handleAiParse() {
     }
 }
 
-// 將解析結果填入表單；回傳需要提醒使用者的字串（可為空）
-function fillFormFromAi(rec) {
-    document.getElementById("form-date").value = rec.date;
-    const typeValue = rec.type === "income" ? "1" : "0";
-    const radio = document.querySelector(`input[name="form-type"][value="${typeValue}"]`);
-    if (radio) radio.checked = true;
+// 顯示批量解析預覽清單：可刪除單筆，確認後批次新增
+function showBatchPreview(records, skipped) {
+    batchRecords = records.map(r => ({ ...r }));
+    batchSkipped = skipped || 0;
+    renderBatchPreview();
+    document.getElementById("ai-preview").style.display = "block";
+    setAiStatus("", "");
+}
 
-    const mapped = mapAiCategory(rec.category);
-    document.getElementById("form-category").value = mapped;
-    document.getElementById("form-amount").value = rec.amount;
-    document.getElementById("form-note").value = rec.note;
+function hideBatchPreview() {
+    batchRecords = [];
+    batchSkipped = 0;
+    const box = document.getElementById("ai-preview");
+    box.innerHTML = "";
+    box.style.display = "none";
+}
 
-    return mapped === rec.category ? "" :
-        `（分類「${rec.category}」不在清單中，已改為「${mapped}」，可手動調整）`;
+function renderBatchPreview() {
+    const box = document.getElementById("ai-preview");
+
+    let html = `<div class="ai-preview-head">✅ 解析出 ${batchRecords.length} 筆帳目`;
+    if (batchSkipped > 0) {
+        html += `（另有 ${batchSkipped} 筆無法解析，已跳過）`;
+    }
+    html += "，確認無誤後按「確認新增」：";
+    html += `</div><div class="ai-preview-list">`;
+    batchRecords.forEach((rec, idx) => {
+        const typeText = rec.type === "income" ? "收入" : "支出";
+        const noteText = rec.note ? "｜" + escapeHtml(rec.note) : "";
+        html += `<div class="ai-preview-item">
+            <span class="ai-preview-info">${rec.date}｜${typeText}｜${escapeHtml(rec.category)}｜${Number(rec.amount).toFixed(2)}${noteText}</span>
+            <button type="button" class="ai-preview-del" data-idx="${idx}" title="刪除這筆">×</button>
+        </div>`;
+    });
+    html += `</div>
+        <button type="button" class="btn btn-primary btn-batch-confirm" id="btn-batch-confirm">確認新增（${batchRecords.length} 筆）</button>`;
+
+    box.innerHTML = html;
+
+    box.querySelectorAll(".ai-preview-del").forEach(btn => {
+        btn.addEventListener("click", () => {
+            batchRecords.splice(Number(btn.dataset.idx), 1);
+            if (batchRecords.length === 0) hideBatchPreview();
+            else renderBatchPreview();
+        });
+    });
+    document.getElementById("btn-batch-confirm").addEventListener("click", confirmBatchAdd);
+}
+
+// 批次新增：逐筆 POST /api/records，全成功即關閉 Modal 並刷新清單
+async function confirmBatchAdd() {
+    if (batchRecords.length === 0) return;
+    const btn = document.getElementById("btn-batch-confirm");
+    btn.disabled = true;
+
+    const total = batchRecords.length;
+    let ok = 0, fail = 0;
+    for (const rec of batchRecords) {
+        try {
+            const resp = await fetch(`${API_BASE}/records`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    date: rec.date,
+                    type: rec.type === "income" ? 1 : 0,
+                    category: mapAiCategory(rec.category),
+                    amount: rec.amount,
+                    note: rec.note,
+                }),
+            });
+            if (resp.ok) ok++; else fail++;
+        } catch (err) {
+            fail++;
+        }
+        setAiStatus(`新增中…（${ok + fail}/${total}）`, "loading");
+    }
+
+    if (fail === 0) {
+        await loadRecords();
+        await loadStats();
+        closeModal();
+    } else {
+        // 失敗的筆數保留在預覽清單中，可修正後重試
+        setAiStatus(`新增完成：成功 ${ok} 筆、失敗 ${fail} 筆，失敗的已保留在清單中可重試。`, "error");
+        batchRecords = batchRecords.slice(ok);
+        renderBatchPreview();
+    }
 }
 
 function setAiStatus(msg, kind) {
@@ -627,6 +698,7 @@ function openModal(record = null) {
     document.getElementById("form-id").value = "";
     document.getElementById("ai-input").value = "";
     setAiStatus("", "");
+    hideBatchPreview();
 
     if (record) {
         title.textContent = "編輯帳目";

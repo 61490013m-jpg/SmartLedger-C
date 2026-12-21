@@ -391,6 +391,88 @@ tbody tr:hover {
 .ai-status.ai-success { color: #4ade80; }
 .ai-status.ai-error   { color: #f87171; }
 
+/* AI 智能記帳：批量輸入與解析預覽 */
+.ai-box textarea {
+    width: 100%;
+    box-sizing: border-box;
+    resize: vertical;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    padding: 10px;
+    color: #e5e7eb;
+    font-size: 0.95rem;
+    font-family: inherit;
+}
+
+.ai-box textarea:focus {
+    outline: none;
+    border-color: #06b6d4;
+}
+
+.ai-row-actions {
+    justify-content: flex-end;
+    margin-top: 8px;
+}
+
+.ai-preview {
+    margin-top: 12px;
+    border-top: 1px dashed rgba(6, 182, 212, 0.4);
+    padding-top: 10px;
+}
+
+.ai-preview-head {
+    font-size: 0.85rem;
+    color: #4ade80;
+    margin-bottom: 8px;
+}
+
+.ai-preview-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 220px;
+    overflow-y: auto;
+    margin-bottom: 10px;
+}
+
+.ai-preview-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 0.85rem;
+}
+
+.ai-preview-info {
+    flex: 1;
+    min-width: 0;
+    word-break: break-word;
+}
+
+.ai-preview-del {
+    flex-shrink: 0;
+    background: none;
+    border: none;
+    color: #f87171;
+    font-size: 1.1rem;
+    line-height: 1;
+    cursor: pointer;
+    padding: 2px 6px;
+}
+
+.ai-preview-del:hover {
+    color: #fecaca;
+}
+
+.btn-batch-confirm {
+    width: 100%;
+}
+
 /* ===== 自動更新列 ===== */
 .refresh-bar {
     display: flex;
