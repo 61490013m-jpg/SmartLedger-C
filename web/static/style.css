@@ -473,6 +473,28 @@ tbody tr:hover {
     width: 100%;
 }
 
+/* AI 智能問答：輸入框 */
+.ai-query-box {
+    margin: 4px 0 8px;
+}
+
+.ai-query-box input {
+    width: 100%;
+    box-sizing: border-box;
+    background: rgba(255, 255, 255, 0.1);
+    border: 1px solid rgba(255, 255, 255, 0.2);
+    border-radius: 6px;
+    padding: 10px;
+    color: #e5e7eb;
+    font-size: 0.95rem;
+    font-family: inherit;
+}
+
+.ai-query-box input:focus {
+    outline: none;
+    border-color: #06b6d4;
+}
+
 /* ===== 自動更新列 ===== */
 .refresh-bar {
     display: flex;
