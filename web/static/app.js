@@ -528,6 +528,11 @@ function renderTable() {
         );
     }
 
+    // 排序：日期新的在最上面；同日期以 ID（較新建立的）優先
+    filtered = [...filtered].sort((a, b) =>
+        b.date.localeCompare(a.date) || b.id - a.id
+    );
+
     if (filtered.length === 0) {
         tbody.innerHTML = "";
         emptyState.style.display = "block";
