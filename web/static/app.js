@@ -305,6 +305,7 @@ function renderTable() {
         filtered = allRecords.filter(r =>
             r.category.toLowerCase().includes(keyword) ||
             r.note.toLowerCase().includes(keyword) ||
+            (r.payment || "").toLowerCase().includes(keyword) ||
             r.date.includes(keyword)
         );
     }
@@ -327,6 +328,7 @@ function renderTable() {
             <td class="amount-cell ${r.type === 1 ? 'type-income' : 'type-expense'}">
                 ${r.type === 1 ? '+' : '-'}NT$ ${r.amount.toLocaleString('zh-TW', {minimumFractionDigits: 2})}
             </td>
+            <td>${escapeHtml(r.payment || "現金")}</td>
             <td>${escapeHtml(r.note)}</td>
             <td>
                 <button class="btn btn-sm btn-edit" onclick="editRecord(${r.id})">編輯</button>
@@ -746,8 +748,9 @@ function renderBatchPreview() {
     batchRecords.forEach((rec, idx) => {
         const typeText = rec.type === "income" ? "收入" : "支出";
         const noteText = rec.note ? "｜" + escapeHtml(rec.note) : "";
+        const payText = rec.payment ? "｜" + escapeHtml(rec.payment) : "";
         html += `<div class="ai-preview-item">
-            <span class="ai-preview-info">${rec.date}｜${typeText}｜${escapeHtml(categoryLabel(rec.category))}｜${Number(rec.amount).toFixed(2)}${noteText}</span>
+            <span class="ai-preview-info">${rec.date}｜${typeText}｜${escapeHtml(categoryLabel(rec.category))}｜${Number(rec.amount).toFixed(2)}${payText}${noteText}</span>
             <button type="button" class="ai-preview-del" data-idx="${idx}" title="刪除這筆">×</button>
         </div>`;
     });
@@ -785,6 +788,7 @@ async function confirmBatchAdd() {
                     category: mapAiCategory(rec.category),
                     amount: rec.amount,
                     note: rec.note,
+                    payment: rec.payment || "現金",
                 }),
             });
             if (resp.ok) ok++; else fail++;
@@ -922,11 +926,13 @@ function openModal(record = null) {
         document.querySelector(`input[name="form-type"][value="${record.type}"]`).checked = true;
         document.getElementById("form-category").value = record.category;
         document.getElementById("form-amount").value = record.amount;
+        document.getElementById("form-payment").value = record.payment || "現金";
         document.getElementById("form-note").value = record.note;
     } else {
         title.textContent = "新增帳目";
         // 預設日期為今天
         document.getElementById("form-date").value = new Date().toISOString().split("T")[0];
+        document.getElementById("form-payment").value = "現金";
     }
 
     modal.style.display = "flex";
@@ -950,6 +956,7 @@ function handleSubmit(e) {
         type: parseInt(document.querySelector('input[name="form-type"]:checked').value),
         category: document.getElementById("form-category").value,
         amount: parseFloat(document.getElementById("form-amount").value),
+        payment: document.getElementById("form-payment").value,
         note: document.getElementById("form-note").value,
     };
 

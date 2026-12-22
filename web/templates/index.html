@@ -72,6 +72,7 @@
                                 <th>類型</th>
                                 <th>分類</th>
                                 <th>金額</th>
+                                <th>付款方式</th>
                                 <th>備註</th>
                                 <th>操作</th>
                             </tr>
@@ -330,6 +331,14 @@
                 <div class="form-group">
                     <label>金額</label>
                     <input type="number" id="form-amount" step="0.01" min="0.01" required>
+                </div>
+                <div class="form-group">
+                    <label>付款方式</label>
+                    <select id="form-payment">
+                        <option value="現金">現金</option>
+                        <option value="銀行">銀行</option>
+                        <option value="信用卡">信用卡</option>
+                    </select>
                 </div>
                 <div class="form-group">
                     <label>備註（選填）</label>

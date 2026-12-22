@@ -600,9 +600,49 @@ int ui_pick_category(const char *const *categories, size_t count,
     }
 }
 
+int ui_pick_payment(char *out, size_t size, const char *def)
+{
+    static const char *const k_payments[3] = {"現金", "銀行", "信用卡"};
+
+    if (out == NULL || size == 0) {
+        return -1;
+    }
+
+    printf("  1) 現金  2) 銀行  3) 信用卡（空白＝%s）\n", def);
+
+    for (;;) {
+        char line[32];
+        if (ui_read_line("  請選擇付款方式：", line, sizeof(line)) != 0) {
+            return -1;
+        }
+        if (line[0] == '\0') {
+            snprintf(out, size, "%s", def);
+            return 0;
+        }
+        /* 編號 1-3 或直接輸入名稱皆可 */
+        if (strcmp(line, "1") == 0 || strcmp(line, k_payments[0]) == 0) {
+            snprintf(out, size, "%s", k_payments[0]);
+            return 0;
+        }
+        if (strcmp(line, "2") == 0 || strcmp(line, k_payments[1]) == 0) {
+            snprintf(out, size, "%s", k_payments[1]);
+            return 0;
+        }
+        if (strcmp(line, "3") == 0 || strcmp(line, k_payments[2]) == 0) {
+            snprintf(out, size, "%s", k_payments[2]);
+            return 0;
+        }
+        printf("%s  輸入無效，請輸入 1-3 或付款方式名稱。%s\n",
+               ui_c(UI_COLOR_YELLOW), ui_c(UI_COLOR_RESET));
+        if (feof(stdin) || ferror(stdin)) {
+            return -1;
+        }
+    }
+}
+
 void ui_print_records(const Ledger *ledger)
 {
-    static const int rule_width = 79;
+    static const int rule_width = 85;
     size_t i;
     int k;
 
@@ -618,6 +658,8 @@ void ui_print_records(const Ledger *ledger)
     ui_pad_right("類型", 5);
     ui_pad_right("分類", 17);
     ui_pad_left("金額", 12);
+    printf("  ");
+    ui_pad_right("付款方式", 8);
     printf("  備註\n");
     for (k = 0; k < rule_width; k++) {
         putchar('-');
@@ -643,7 +685,9 @@ void ui_print_records(const Ledger *ledger)
         ui_pad_left(amt, 12);
         printf("%s", ui_c(UI_COLOR_RESET));
         printf("  ");
-        ui_print_clip(r->note, 24);
+        ui_pad_right(r->payment[0] != '\0' ? r->payment : "現金", 8);
+        printf("  ");
+        ui_print_clip(r->note, 20);
         printf("\n");
     }
 
@@ -858,7 +902,7 @@ void ui_print_categories(const char *const *categories, size_t count)
 
 void ui_print_record_preview(const char *date, int type,
                              const char *category, double amount,
-                             const char *note)
+                             const char *note, const char *payment)
 {
     char amt[96];
     const char *green = ui_c(UI_COLOR_GREEN);
@@ -881,6 +925,9 @@ void ui_print_record_preview(const char *date, int type,
     printf("\n");
     printf("  金額：%s%s%s\n",
            type == TYPE_INCOME ? green : red, amt, reset);
+    printf("  付款方式：");
+    ui_pad_right(payment != NULL ? payment : "現金", 8);
+    printf("\n");
     printf("  備註：");
     ui_print_clip(note, 24);
     printf("\n");

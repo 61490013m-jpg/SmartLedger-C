@@ -170,10 +170,11 @@ size_t ledger_search(const Ledger *ledger, const char *keyword,
     size_t found = 0;
     for (size_t i = 0; i < ledger->count && found < out_capacity; i++) {
         const Record *r = &ledger->items[i];
-        /* 比對分類、備註、日期三個欄位，任一含關鍵字即符合。 */
+        /* 比對分類、備註、日期、付款方式四個欄位，任一含關鍵字即符合。 */
         if (contains_ignore_case(r->category, keyword) ||
             contains_ignore_case(r->note, keyword) ||
-            contains_ignore_case(r->date, keyword)) {
+            contains_ignore_case(r->date, keyword) ||
+            contains_ignore_case(r->payment, keyword)) {
             out[found++] = *r;
         }
     }
@@ -333,8 +334,10 @@ int ledger_load_csv(Ledger *ledger, const char *path)
             }
         }
 
-        /* 格式：id,date,type,category,amount,note
-         * 前 5 個欄位不含逗號，直接以逗號切分；剩下全部視為 note。 */
+        /* 格式：id,date,type,category,amount,note[,payment]
+         * 前 5 個欄位不含逗號，直接以逗號切分；其餘為 note，
+         * 尾端可能附加付款方式（以最後一個引號外逗號分隔）。
+         * 舊格式列沒有 payment 欄位，載入時預設為「現金」。 */
         char *p = line;
         char *fields[5];
         int parse_ok = 1;
@@ -352,7 +355,29 @@ int ledger_load_csv(Ledger *ledger, const char *path)
             continue; /* 欄位不足，跳過此行 */
         }
 
-        char *note = trim(p);
+        char *rest = trim(p);
+
+        /* 找出最後一個引號外的逗號：note 內部（含引號包裹）的逗號不算欄位分隔 */
+        char *last_comma = NULL;
+        {
+            char *c = rest;
+            int in_quotes = 0;
+            while (*c != '\0') {
+                if (*c == '"') {
+                    in_quotes = !in_quotes;
+                } else if (*c == ',' && !in_quotes) {
+                    last_comma = c;
+                }
+                c++;
+            }
+        }
+
+        char *note = rest;
+        char *payment = NULL;
+        if (last_comma != NULL) {
+            *last_comma = '\0';
+            payment = trim(last_comma + 1);
+        }
 
         Record rec;
         rec.id = atoi(fields[0]);
@@ -367,6 +392,15 @@ int ledger_load_csv(Ledger *ledger, const char *path)
 
         /* note 可能被引號包裹，還原跳脫 */
         unquote_field(rec.note);
+
+        /* 付款方式：舊格式列無此欄位時預設「現金」 */
+        if (payment != NULL && payment[0] != '\0') {
+            strncpy(rec.payment, payment, sizeof(rec.payment) - 1);
+            rec.payment[sizeof(rec.payment) - 1] = '\0';
+            unquote_field(rec.payment);
+        } else {
+            snprintf(rec.payment, sizeof(rec.payment), "%s", "現金");
+        }
 
         if (ledger_add(ledger, &rec) != 0) {
             fclose(fp);
@@ -389,7 +423,7 @@ int ledger_save_csv(const Ledger *ledger, const char *path)
         return -1;
     }
 
-    fprintf(fp, "id,date,type,category,amount,note\n");
+    fprintf(fp, "id,date,type,category,amount,note,payment\n");
 
     for (size_t i = 0; i < ledger->count; i++) {
         const Record *r = &ledger->items[i];
@@ -398,6 +432,8 @@ int ledger_save_csv(const Ledger *ledger, const char *path)
         fputc(',', fp);
         fprintf(fp, "%.2f,", r->amount);
         csv_write_field(fp, r->note);
+        fputc(',', fp);
+        csv_write_field(fp, r->payment);
         fputc('\n', fp);
     }
 
@@ -583,13 +619,13 @@ int ledger_export_report(const Ledger *ledger, const char *path)
 
     /* 完整帳目明細 */
     fprintf(fp, "【帳目明細】\n");
-    fprintf(fp, "ID,日期,類型,分類,金額,備註\n");
+    fprintf(fp, "ID,日期,類型,分類,金額,備註,付款方式\n");
     for (i = 0; i < ledger->count; i++) {
         const Record *r = &ledger->items[i];
-        fprintf(fp, "%d,%s,%s,%s,%.2f,%s\n",
+        fprintf(fp, "%d,%s,%s,%s,%.2f,%s,%s\n",
                 r->id, r->date,
                 r->type == TYPE_INCOME ? "收入" : "支出",
-                r->category, r->amount, r->note);
+                r->category, r->amount, r->note, r->payment);
     }
 
     fclose(fp);

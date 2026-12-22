@@ -55,8 +55,18 @@ AI_TIMEOUT_DEFAULT = 60  # 推理模型需較長等待，與 C 版 config.h 的 
 
 
 # ----------------------------------------------------------------------
-# CSV 讀寫（與 C 版 ledger.c 的格式一致：id,date,type,category,amount,note）
+# CSV 讀寫（與 C 版 ledger.c 的格式一致：id,date,type,category,amount,note,payment）
 # ----------------------------------------------------------------------
+
+# 合法付款方式（與 C 版 ui_pick_payment 一致）
+PAYMENT_METHODS = ("現金", "銀行", "信用卡")
+
+
+def normalize_payment(value):
+    """將任意輸入正規化為合法付款方式；無法辨識時退回「現金」。"""
+    text = str(value or "").strip()
+    return text if text in PAYMENT_METHODS else "現金"
+
 
 def load_records():
     """讀取 records.csv，回傳帳目列表。檔案不存在時回傳空列表。"""
@@ -75,6 +85,8 @@ def load_records():
                     "category": row["category"],
                     "amount": float(row["amount"]),
                     "note": row.get("note", ""),
+                    # 舊格式列無 payment 欄位，預設「現金」
+                    "payment": normalize_payment(row.get("payment", "")),
                 })
             except (KeyError, ValueError):
                 # 跳過格式錯誤的列，避免整個伺服器掛掉
@@ -87,7 +99,8 @@ def save_records(records):
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(CSV_PATH, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
-        writer.writerow(["id", "date", "type", "category", "amount", "note"])
+        writer.writerow(["id", "date", "type", "category", "amount",
+                         "note", "payment"])
         for r in records:
             writer.writerow([
                 r["id"],
@@ -96,6 +109,7 @@ def save_records(records):
                 r["category"],
                 f"{r['amount']:.2f}",
                 r["note"],
+                r.get("payment", "現金"),
             ])
 
 
@@ -225,12 +239,13 @@ def build_report(records, categories):
             lines.append("")
 
     lines.append("【帳目明細】")
-    lines.append("ID,日期,類型,分類,金額,備註")
+    lines.append("ID,日期,類型,分類,金額,備註,付款方式")
     for r in sorted(records, key=lambda x: x["id"]):
         type_name = "收入" if r["type"] == 1 else "支出"
         lines.append(
             f"{r['id']},{r['date']},{type_name},{r['category']},"
-            f"{r['amount']:.2f},{r['note']}")
+            f"{r['amount']:.2f},{r['note']},"
+            f"{r.get('payment', '現金')}")
     lines.append("")
     return "\n".join(lines)
 
@@ -424,6 +439,8 @@ def ai_parse_record(obj):
         "category": category,
         "amount": amount,
         "note": note,
+        # AI 解析不含付款方式，預設「現金」（與 C 版一致）
+        "payment": "現金",
     }, None
 
 
@@ -563,12 +580,13 @@ def ai_build_query_context(records):
     """組出 AI 問答用脈絡：財務摘要 ＋ 帳目明細（取最新 N 筆）。"""
     summary = ai_build_advice_summary(records)
     recent = sorted(records, key=lambda r: r["id"])[-AI_QUERY_MAX_RECORDS:]
-    lines = ["【帳目明細】（ID,日期,類型,分類,金額,備註）"]
+    lines = ["【帳目明細】（ID,日期,類型,分類,金額,備註,付款方式）"]
     for r in recent:
         type_name = "收入" if r["type"] == 1 else "支出"
         lines.append(
             f"{r['id']},{r['date']},{type_name},{r['category']},"
-            f"{r['amount']:.2f},{r['note']}")
+            f"{r['amount']:.2f},{r['note']},"
+            f"{r.get('payment', '現金')}")
     return summary + "\n\n" + "\n".join(lines)
 
 
@@ -850,6 +868,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             "category": str(data.get("category", "其他")),
             "amount": float(data.get("amount", 0)),
             "note": str(data.get("note", "")),
+            "payment": normalize_payment(data.get("payment", "")),
         }
         records.append(rec)
         save_records(records)
@@ -910,6 +929,8 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 r["category"] = str(data.get("category", r["category"]))
                 r["amount"] = float(data.get("amount", r["amount"]))
                 r["note"] = str(data.get("note", r["note"]))
+                if "payment" in data:
+                    r["payment"] = normalize_payment(data.get("payment"))
                 save_records(records)
                 self._send_json({"ok": True, "record": r})
                 return
