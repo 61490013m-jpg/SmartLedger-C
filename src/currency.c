@@ -1,5 +1,7 @@
+/* 嚴格 -std=c11 下 glibc 預設隱藏 POSIX 宣告（本檔 strcasecmp 依賴之），
+   須於任何系統標頭前定義 _DEFAULT_SOURCE 以取得其原型，否則 -Werror 失敗。 */
+#define _DEFAULT_SOURCE
 #include "currency.h"
-#include "cJSON.h"
 #include "cJSON.h"
 
 #include <curl/curl.h>

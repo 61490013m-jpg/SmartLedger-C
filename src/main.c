@@ -3,6 +3,9 @@
  * 串接三大模組：ledger（帳務核心與 CSV）、ai_bridge（本地 AI）、ui（終端機介面）。
  * 所有輸入一律經由 ui 的安全讀取函式（fgets＋strtol/strtod），避免裸 scanf。
  */
+/* 嚴格 -std=c11 下 glibc 預設隱藏 POSIX 宣告（本檔 usleep 依賴之），
+   須於任何系統標頭前定義 _DEFAULT_SOURCE 以取得其原型，否則 -Werror 失敗。 */
+#define _DEFAULT_SOURCE
 #include "ledger.h"
 #include "ui.h"
 #include "ai_bridge.h"
