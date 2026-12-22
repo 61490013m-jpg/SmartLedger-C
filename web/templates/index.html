@@ -17,6 +17,8 @@
                 <span id="refresh-status" class="refresh-status">自動更新：關閉</span>
                 <button id="btn-auto-refresh" class="btn btn-small">開啟自動更新</button>
                 <button id="btn-refresh-now" class="btn btn-small">立即更新</button>
+                <span class="user-chip" id="user-chip"></span>
+                <button id="btn-logout" class="btn btn-small">登出</button>
             </div>
         </header>
 
@@ -436,9 +438,8 @@
                            placeholder="例：室友水電費" required>
                 </div>
                 <div class="form-group">
-                    <label>你的暱稱</label>
-                    <input type="text" id="group-owner-name" maxlength="32"
-                           placeholder="例：小陳" required>
+                    <label>建立者（登入帳號）</label>
+                    <input type="text" id="group-owner-name" readonly>
                 </div>
                 <div class="form-actions">
                     <button type="button" class="btn" id="btn-group-cancel">取消</button>
