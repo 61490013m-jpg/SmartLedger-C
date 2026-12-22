@@ -319,10 +319,14 @@ def build_report(records, categories):
 # ----------------------------------------------------------------------
 
 AI_PROMPT_TEMPLATE = (
-    "以下文字可能包含一或多筆記帳，請全部轉換為 JSON 陣列，"
-    "僅回傳 JSON 陣列（無解釋、無代碼圍欄）。\n"
+    "以下文字可能包含一或多筆記帳（單行可能同時出現多筆，"
+    "以「、」或空白分隔；括號內可能標註付款方式或幣別），"
+    "請全部轉換為 JSON 陣列，僅回傳 JSON 陣列（無解釋、無代碼圍欄）。\n"
     "每個元素格式：{\"date\":\"YYYY-MM-DD\",\"type\":\"expense 或 income\","
-    "\"category\":\"分類\",\"amount\":數字,\"note\":\"備註\"}\n"
+    "\"category\":\"分類\",\"amount\":數字,\"note\":\"備註\","
+    "\"payment\":\"付款方式，限 現金／銀行／信用卡\","
+    "\"currency\":\"幣別代碼，限 TWD/USD/JPY/EUR/CNY/KRW/HKD/GBP/SGD/THB\"}\n"
+    "付款方式與幣別未提及時，可依常見情況推斷；無法判斷則填「現金」與「TWD」。\n"
     "沒有特別提到日期的項目，日期一律使用今日日期。\n"
     "今日日期：%s。\n記帳內容：\n%s"
 )
@@ -424,6 +428,58 @@ def ai_get_type(value):
     return -1
 
 
+def ai_normalize_payment(value):
+    """AI 解析用的付款方式正規化。
+
+    容忍「信用卡支付」「刷信用卡」等變體與常見英文；
+    完全無法辨識時退回「現金」（與手動輸入預設一致）。
+    """
+    text = str(value or "").strip()
+    if text in PAYMENT_METHODS:
+        return text
+    low = text.lower()
+    if "信用卡" in text or "刷卡" in text or "簽帳" in text or "credit" in low:
+        return "信用卡"
+    if "銀行" in text or "轉帳" in text or "bank" in low:
+        return "銀行"
+    if "現金" in text or "付現" in text or "cash" in low:
+        return "現金"
+    return normalize_payment(text)
+
+
+# 幣別中文代稱 → 三位代碼（AI 常以「歐元」「人民幣」等稱呼幣別）
+CURRENCY_ALIASES = {
+    "台幣": "TWD", "臺幣": "TWD", "新台幣": "TWD", "新臺幣": "TWD",
+    "美元": "USD", "美金": "USD",
+    "日圓": "JPY", "日元": "JPY", "日幣": "JPY",
+    "歐元": "EUR",
+    "人民幣": "CNY", "中國幣": "CNY",
+    "韓元": "KRW", "韓幣": "KRW",
+    "港幣": "HKD", "港圓": "HKD", "港元": "HKD",
+    "英鎊": "GBP",
+    "新加坡幣": "SGD", "新加坡元": "SGD", "新幣": "SGD",
+    "泰銖": "THB", "泰幣": "THB",
+}
+
+
+def ai_normalize_currency(value):
+    """AI 解析用的幣別正規化。
+
+    三位代碼（不分大小寫）直接採用；中文代稱以 CURRENCY_ALIASES 對應；
+    無法辨識時退回「TWD」。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return "TWD"
+    upper = text.upper()
+    if upper in CURRENCY_CODES:
+        return upper
+    alias = CURRENCY_ALIASES.get(text)
+    if alias:
+        return alias
+    return normalize_currency(text)
+
+
 def ai_request(cfg, prompt):
     """送出 chat completions 請求並取出模型回傳的文字內容。
 
@@ -503,9 +559,9 @@ def ai_parse_record(obj):
         "category": category,
         "amount": amount,
         "note": note,
-        # AI 解析不含付款方式與幣別，預設「現金」「TWD」（與 C 版一致）
-        "payment": "現金",
-        "currency": "TWD",
+        # 需求④：AI 自動解析付款方式與幣別（無法辨識時退回「現金」「TWD」）
+        "payment": ai_normalize_payment(obj.get("payment")),
+        "currency": ai_normalize_currency(obj.get("currency")),
     }, None
 
 

@@ -937,7 +937,7 @@ async function handleAiParse() {
     const btn = document.getElementById("btn-ai-parse");
     const text = input.value.trim();
     if (!text) {
-        setAiStatus("請輸入記帳內容，例如：「午餐：350 麥當勞」（每行一筆，可多行批量）。", "error");
+        setAiStatus("請輸入記帳內容，例如：「機票500歐元(信用卡)、衣服200人民幣（現金）」（單行可多筆、可多行批量）。", "error");
         return;
     }
 
