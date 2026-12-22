@@ -39,7 +39,9 @@ int wheel_load(char options[][WHEEL_MAX_LEN], int *count)
         if (line[0] == '\0') {
             continue;   /* 忽略空行 */
         }
-        snprintf(options[n], WHEEL_MAX_LEN, "%s", line);
+        /* 以 %.*s 限制輸出上限為 WHEEL_MAX_LEN-1，讓 GCC 可推導不截斷
+           （line 緩衝區可達 255 bytes，直接 %s 會觸發 -Wformat-truncation） */
+        snprintf(options[n], WHEEL_MAX_LEN, "%.*s", WHEEL_MAX_LEN - 1, line);
         n++;
     }
     fclose(fp);
