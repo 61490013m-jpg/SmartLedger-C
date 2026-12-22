@@ -54,10 +54,14 @@ DEFAULT_CATEGORY_ICONS = {
     "醫療": "💊", "購物": "🛍️", "薪資": "💰", "其他": "📌",
 }
 
-# AI 設定檔：優先順序 環境變數 > web/ai_config.json（已 gitignore）> include/config.h（已 gitignore）
+# AI 設定檔：優先順序 使用者自備（需求⑤）> 環境變數 > web/ai_config.json（已 gitignore）> include/config.h（已 gitignore）
 AI_CONFIG_JSON = os.path.join(WEB_DIR, "ai_config.json")
 C_CONFIG_H = os.path.join(BASE_DIR, "include", "config.h")
 AI_TIMEOUT_DEFAULT = 60  # 推理模型需較長等待，與 C 版 config.h 的 60L 一致
+
+# 需求⑤：使用者自備 AI 設定（端點／金鑰／模型），依登入帳號存於
+# data/user_ai/<username>.json（已 gitignore，金鑰不會進版本庫）。
+USER_AI_DIR = os.path.join(DATA_DIR, "user_ai")
 
 # ----------------------------------------------------------------------
 # 測試帳號與登入 session
@@ -332,10 +336,11 @@ AI_PROMPT_TEMPLATE = (
 )
 
 
-def load_ai_config():
+def load_ai_config(username=None):
     """讀取 AI 設定（端點、模型、金鑰、逾時）。
 
-    優先順序：環境變數 > web/ai_config.json > include/config.h。
+    優先順序：使用者自備設定（需求⑤，僅限有傳 username 且已設定者）
+    > 環境變數 > web/ai_config.json > include/config.h。
     兩個檔案都已在 .gitignore 內，金鑰不會進版本庫。
     """
     cfg = {
@@ -376,7 +381,102 @@ def load_ai_config():
         except OSError:
             pass
 
+    # 需求⑤：使用者自備 AI 設定優先。注意：自備端點不沿用內建金鑰，
+    # 避免把內建 service 的金鑰外送到使用者指定的任意伺服器。
+    user_cfg = load_user_ai_config(username)
+    if user_cfg and user_cfg["base_url"]:
+        cfg["base_url"] = user_cfg["base_url"]
+        if user_cfg["model"]:
+            cfg["model"] = user_cfg["model"]
+        cfg["api_key"] = user_cfg["api_key"]
+        cfg["timeout"] = user_cfg["timeout"]
+        cfg["source"] = "user"
+    else:
+        cfg["source"] = "builtin"
+
     return cfg
+
+
+# ----------------------------------------------------------------------
+# 需求⑤：使用者自備 AI 設定（依帳號存於 data/user_ai/<username>.json）
+# ----------------------------------------------------------------------
+
+def user_ai_path(username):
+    """單一使用者自備 AI 設定檔路徑（username 僅保留安全字元）。"""
+    safe = re.sub(r"[^a-z0-9_-]", "", str(username).lower())
+    return os.path.join(USER_AI_DIR, safe + ".json")
+
+
+def load_user_ai_config(username):
+    """讀取使用者自備 AI 設定；未設定或檔案損壞回傳 None。"""
+    if not username:
+        return None
+    path = user_ai_path(username)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            j = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return None
+    if not isinstance(j, dict):
+        return None
+    try:
+        timeout = int(j.get("timeout") or AI_TIMEOUT_DEFAULT)
+    except (TypeError, ValueError):
+        timeout = AI_TIMEOUT_DEFAULT
+    return {
+        "base_url": str(j.get("base_url") or "").strip(),
+        "model": str(j.get("model") or "").strip(),
+        "api_key": str(j.get("api_key") or "").strip(),
+        "timeout": timeout,
+    }
+
+
+def save_user_ai_config(username, base_url, model, api_key, timeout=None):
+    """儲存使用者自備 AI 設定；成功回傳 (cfg, None)，失敗回傳 (None, 錯誤)。"""
+    base_url = str(base_url or "").strip()
+    if not base_url:
+        return None, "端點 URL 不可空白。"
+    if not base_url.startswith(("http://", "https://")):
+        return None, "端點 URL 必須以 http:// 或 https:// 開頭。"
+    if len(base_url) > 300:
+        return None, "端點 URL 過長（上限 300 字元）。"
+    model = str(model or "").strip()[:100] or "local-model"
+    api_key = str(api_key or "").strip()[:200]
+    if timeout is None:
+        existing = load_user_ai_config(username)
+        timeout = existing["timeout"] if existing else AI_TIMEOUT_DEFAULT
+    try:
+        timeout = int(timeout)
+    except (TypeError, ValueError):
+        timeout = AI_TIMEOUT_DEFAULT
+    if timeout < 5 or timeout > 600:
+        timeout = AI_TIMEOUT_DEFAULT
+    os.makedirs(USER_AI_DIR, exist_ok=True)
+    cfg = {"base_url": base_url, "model": model,
+           "api_key": api_key, "timeout": timeout}
+    with open(user_ai_path(username), "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    return cfg, None
+
+
+def delete_user_ai_config(username):
+    """刪除使用者自備 AI 設定（退回內建 AI）；回傳是否確實刪除。"""
+    path = user_ai_path(username)
+    if os.path.isfile(path):
+        os.remove(path)
+        return True
+    return False
+
+
+def mask_api_key(key):
+    """金鑰遮罩：只顯示末 4 碼，API 不回傳完整金鑰。"""
+    if not key:
+        return ""
+    if len(key) <= 4:
+        return "****"
+    return "****" + key[-4:]
 
 
 def ai_extract_json_array(raw):
@@ -565,7 +665,7 @@ def ai_parse_record(obj):
     }, None
 
 
-def handle_ai_parse(post):
+def handle_ai_parse(post, username=None):
     """處理 /api/ai-parse：把自然語言批量記帳解析為多筆帳目。
 
     模型需回傳 JSON 陣列，每個元素獨立驗證，無效元素直接跳過；
@@ -578,11 +678,11 @@ def handle_ai_parse(post):
         return {"ok": False, "error": "請輸入要解析的記帳內容。"}
     text = text.strip()[:2000]
 
-    cfg = load_ai_config()
+    cfg = load_ai_config(username)
     if not cfg["base_url"]:
         return {"ok": False, "error": (
-            "AI 服務未設定：找不到 web/ai_config.json 或 include/config.h，"
-            "請改用手動輸入。")}
+            "AI 服務未設定：可在「AI 助手 → AI 設定」填入自備端點，"
+            "或請管理員設定 web/ai_config.json，請改用手動輸入。")}
 
     prompt = AI_PROMPT_TEMPLATE % (date.today().isoformat(), text)
     content, err = ai_request(cfg, prompt)
@@ -655,7 +755,7 @@ def ai_build_advice_summary(records):
     return "\n".join(lines)
 
 
-def handle_ai_advice(records):
+def handle_ai_advice(records, username=None):
     """處理 /api/ai-advice：彙整帳目數據請求本地模型產出財務分析與建議。
 
     AI 設定缺漏或連線失敗時，退回本地運算的摘要分析（fallback 欄位），
@@ -666,11 +766,11 @@ def handle_ai_advice(records):
 
     summary = ai_build_advice_summary(records)
 
-    cfg = load_ai_config()
+    cfg = load_ai_config(username)
     if not cfg["base_url"]:
         return {"ok": False, "fallback": summary, "error": (
-            "AI 服務未設定：找不到 web/ai_config.json 或 include/config.h，"
-            "以下為本地摘要分析。")}
+            "AI 服務未設定：可在「AI 助手 → AI 設定」填入自備端點，"
+            "或請管理員設定 web/ai_config.json，以下為本地摘要分析。")}
 
     content, err = ai_request(cfg, AI_ADVICE_PROMPT_TEMPLATE % summary)
     if err:
@@ -711,7 +811,7 @@ def ai_build_query_context(records):
     return summary + "\n\n" + "\n".join(lines)
 
 
-def handle_ai_query(post, records):
+def handle_ai_query(post, records, username=None):
     """處理 /api/ai-query：依目前帳目資料回答財務問題。
 
     任何失敗（未設定、連線逾時）都回傳 {"ok": False, "error": ...}；
@@ -725,10 +825,11 @@ def handle_ai_query(post, records):
     if not records:
         return {"ok": False, "error": "尚無帳目記錄，請先新增帳目再提問。"}
 
-    cfg = load_ai_config()
+    cfg = load_ai_config(username)
     if not cfg["base_url"]:
         return {"ok": False, "error": (
-            "AI 服務未設定：找不到 web/ai_config.json 或 include/config.h。")}
+            "AI 服務未設定：可在「AI 助手 → AI 設定」填入自備端點，"
+            "或請管理員設定 web/ai_config.json。")}
 
     prompt = AI_QUERY_PROMPT_TEMPLATE % (
         date.today().isoformat(), ai_build_query_context(records), question)
@@ -976,6 +1077,83 @@ class LedgerHandler(BaseHTTPRequestHandler):
                          "user": {"username": username,
                                   "name": DEMO_USERS[username]["name"]}})
 
+    # ----- 需求⑤：自備 AI 設定 API -----
+
+    def _handle_ai_settings_get(self):
+        """回傳目前登入使用者的自備 AI 設定狀態（金鑰僅遮罩）。"""
+        username = self._session_username()
+        user_cfg = load_user_ai_config(username)
+        builtin = load_ai_config()   # 不帶 username → 內建設定
+        active = "user" if (user_cfg and user_cfg["base_url"]) else "builtin"
+        self._send_json({
+            "ok": True,
+            "active": active,
+            "base_url": user_cfg["base_url"] if user_cfg else "",
+            "model": user_cfg["model"] if user_cfg else "",
+            "api_key_masked": mask_api_key(user_cfg["api_key"]) if user_cfg else "",
+            "timeout": user_cfg["timeout"] if user_cfg else AI_TIMEOUT_DEFAULT,
+            "builtin_available": bool(builtin["base_url"]),
+            "builtin_model": builtin["model"],
+        })
+
+    def _handle_ai_settings_post(self):
+        """儲存自備 AI 設定；api_key 空白時保留已存金鑰（前端不回傳完整金鑰）。"""
+        username = self._session_username()
+        data = self._read_body()
+        if data is None:
+            self._send_json({"ok": False, "error": "JSON 格式錯誤。"}, 400)
+            return
+        existing = load_user_ai_config(username)
+        api_key = data.get("api_key")
+        if api_key is None or not str(api_key).strip():
+            api_key = existing["api_key"] if existing else ""
+        cfg, err = save_user_ai_config(
+            username, data.get("base_url", ""), data.get("model", ""),
+            api_key, data.get("timeout"))
+        if err:
+            self._send_json({"ok": False, "error": err}, 400)
+            return
+        self._send_json({"ok": True, "message": "AI 設定已儲存，之後的 AI 功能將使用此端點。",
+                         "base_url": cfg["base_url"], "model": cfg["model"],
+                         "api_key_masked": mask_api_key(cfg["api_key"])})
+
+    def _handle_ai_settings_delete(self):
+        """清除自備 AI 設定，退回內建 AI。"""
+        username = self._session_username()
+        removed = delete_user_ai_config(username)
+        self._send_json({
+            "ok": True, "removed": removed,
+            "message": "已清除自備 AI 設定，改用內建 AI。" if removed
+                       else "目前沒有自備 AI 設定。"})
+
+    def _handle_ai_settings_test(self):
+        """測試（尚未儲存的）自備 AI 設定：送一個極短 prompt 驗證連線。"""
+        username = self._session_username()
+        data = self._read_body() or {}
+        existing = load_user_ai_config(username) or {}
+        base_url = str(data.get("base_url") or existing.get("base_url", "")).strip()
+        if not base_url:
+            self._send_json({"ok": False, "error": "請先填入端點 URL。"}, 400)
+            return
+        if not base_url.startswith(("http://", "https://")):
+            self._send_json({"ok": False, "error": "端點 URL 必須以 http:// 或 https:// 開頭。"}, 400)
+            return
+        api_key = data.get("api_key")
+        if api_key is None or not str(api_key).strip():
+            api_key = existing.get("api_key", "")
+        cfg = {
+            "base_url": base_url,
+            "model": str(data.get("model") or existing.get("model") or "local-model").strip(),
+            "api_key": str(api_key).strip(),
+            "timeout": 30,   # 連線測試不須等滿 60 秒
+        }
+        content, err = ai_request(cfg, "請只回覆兩個字：連線成功")
+        if err:
+            self._send_json({"ok": False, "error": "連線測試失敗：" + err})
+            return
+        self._send_json({"ok": True,
+                         "message": "連線成功！模型回應：" + content.strip()[:60]})
+
     def do_OPTIONS(self):
         # CORS preflight
         self.send_response(204)
@@ -1003,6 +1181,11 @@ class LedgerHandler(BaseHTTPRequestHandler):
         # API：目前登入使用者（前端啟動時檢查）
         if path == "/api/me":
             self._handle_me()
+            return
+
+        # API：需求⑤ 自備 AI 設定（金鑰以遮罩形式回傳）
+        if path == "/api/ai-settings":
+            self._handle_ai_settings_get()
             return
 
         # API：取得所有帳目
@@ -1158,17 +1341,27 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._handle_categories_post()
             return
 
+        # 需求⑤：自備 AI 設定（測試連線需先於儲存路由判斷）
+        if parsed.path == "/api/ai-settings/test":
+            self._handle_ai_settings_test()
+            return
+
+        if parsed.path == "/api/ai-settings":
+            self._handle_ai_settings_post()
+            return
+
         if parsed.path == "/api/ai-parse":
             data = self._read_body()
             if data is None:
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
-            self._send_json(handle_ai_parse(data))
+            self._send_json(handle_ai_parse(data, self._session_username()))
             return
 
         if parsed.path == "/api/ai-advice":
             # 不需要請求<body>：直接使用目前帳目資料產生分析
-            self._send_json(handle_ai_advice(load_records()))
+            self._send_json(handle_ai_advice(load_records(),
+                                             self._session_username()))
             return
 
         if parsed.path == "/api/ai-query":
@@ -1176,7 +1369,8 @@ class LedgerHandler(BaseHTTPRequestHandler):
             if data is None:
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
-            self._send_json(handle_ai_query(data, load_records()))
+            self._send_json(handle_ai_query(data, load_records(),
+                                            self._session_username()))
             return
 
         # API：幣別換算（C binary convert 模式）
@@ -1403,6 +1597,11 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/categories":
             self._handle_categories_delete()
+            return
+
+        # 需求⑤：清除自備 AI 設定（退回內建 AI）
+        if parsed.path == "/api/ai-settings":
+            self._handle_ai_settings_delete()
             return
 
         # 刪除分帳支出：路徑 /api/groups/<gid>/expenses/<eid>
