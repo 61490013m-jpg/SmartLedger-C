@@ -538,6 +538,8 @@ void ui_print_menu(void)
     ui_pad_right("分類管理", 14);
     printf("  11) ");
     ui_pad_right("幣別換算", 14);
+    printf("  12) ");
+    ui_pad_right("決策轉盤", 14);
     printf("\n");
     printf("  0) ");
     ui_pad_right("離開並儲存", 14);

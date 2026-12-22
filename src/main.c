@@ -7,6 +7,7 @@
 #include "ui.h"
 #include "ai_bridge.h"
 #include "currency.h"
+#include "wheel.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -14,6 +15,7 @@
 #include <errno.h>
 #include <time.h>
 #include <ctype.h>
+#include <unistd.h>
 
 /* AI 財務健檢文字緩衝區大小 */
 #define AI_ADVICE_BUF_SIZE 1024
@@ -748,6 +750,156 @@ static void handle_currency(void)
 }
 
 /* ---------------------------------------------------------------------- */
+/* 決策轉盤（選單 12）：可自訂選項，核心隨機邏輯在 src/wheel.c            */
+/* ---------------------------------------------------------------------- */
+
+/* 將選項字串以 JSON 安全方式輸出（逸出雙引號、反斜線與控制字元）。 */
+static void wheel_json_print_string(const char *s)
+{
+    const unsigned char *p;
+
+    putchar('"');
+    for (p = (const unsigned char *)s; *p; p++) {
+        if (*p == '"' || *p == '\\') {
+            printf("\\%c", *p);
+        } else if (*p < 0x20) {
+            printf("\\u00%02x", *p);
+        } else {
+            putchar(*p);
+        }
+    }
+    putchar('"');
+}
+
+/* 轉盤動畫：選項在單行內快速輪播後停在結果上。 */
+static void wheel_animate(char options[][WHEEL_MAX_LEN], int count, int winner)
+{
+    int step;
+
+    printf("\n");
+    for (step = 0; step < 16; step++) {
+        int idx = (winner + count - (16 - step)) % count;
+        printf("\r  轉動中... %s        ", options[idx]);
+        fflush(stdout);
+        usleep(90000);   /* 90ms */
+    }
+    printf("\r  結果出爐！                                        \n");
+}
+
+/* 選單 12：決策轉盤——轉動、新增／刪除選項、重設預設。 */
+static void handle_wheel(void)
+{
+    static char options[WHEEL_MAX_OPTIONS][WHEEL_MAX_LEN];
+    int count = 0;
+    int i;
+
+    wheel_load(options, &count);
+
+    for (;;) {
+        int choice;
+
+        printf("\n-- 決策轉盤 --\n");
+        if (count == 0) {
+            printf("（目前沒有選項）\n");
+        } else {
+            for (i = 0; i < count; i++) {
+                printf("  %2d) %s\n", i + 1, options[i]);
+            }
+        }
+        printf("  1) 轉動  2) 新增選項  3) 刪除選項  4) 重設為預設  0) 返回\n");
+
+        if (ui_read_int("請選擇：", &choice) != 0) {
+            if (feof(stdin) || ferror(stdin)) {
+                return;
+            }
+            printf("輸入無效，請重新選擇。\n");
+            continue;
+        }
+        if (choice == 0) {
+            return;
+        }
+
+        if (choice == 1) {
+            int winner;
+
+            if (count == 0) {
+                printf("請先新增選項。\n");
+                continue;
+            }
+            winner = wheel_spin(count);
+            wheel_animate(options, count, winner);
+            printf("  ★ %s ★\n", options[winner]);
+        } else if (choice == 2) {
+            char name[WHEEL_MAX_LEN];
+            int duplicate = 0;
+
+            if (ui_read_line("請輸入新選項：", name, sizeof(name)) != 0) {
+                return;
+            }
+            if (name[0] == '\0') {
+                printf("選項不可空白。\n");
+                continue;
+            }
+            if (count >= WHEEL_MAX_OPTIONS) {
+                printf("已達選項上限 %d 個，請先刪除再新增。\n",
+                       WHEEL_MAX_OPTIONS);
+                continue;
+            }
+            for (i = 0; i < count; i++) {
+                if (strcmp(options[i], name) == 0) {
+                    duplicate = 1;
+                    break;
+                }
+            }
+            if (duplicate) {
+                printf("選項「%s」已存在。\n", name);
+                continue;
+            }
+            snprintf(options[count], WHEEL_MAX_LEN, "%s", name);
+            count++;
+            if (wheel_save(options, count) != 0) {
+                printf("無法儲存選項（%s）。\n", "data/wheel_options.txt");
+                count--;
+                continue;
+            }
+            printf("已新增選項「%s」。\n", name);
+        } else if (choice == 3) {
+            int idx;
+
+            if (count == 0) {
+                printf("沒有可刪除的選項。\n");
+                continue;
+            }
+            if (ui_read_int("請輸入要刪除的選項編號：", &idx) != 0) {
+                continue;
+            }
+            if (idx < 1 || idx > count) {
+                printf("無效編號，請輸入 1-%d。\n", count);
+                continue;
+            }
+            printf("已刪除選項「%s」。\n", options[idx - 1]);
+            for (i = idx - 1; i < count - 1; i++) {
+                memcpy(options[i], options[i + 1], WHEEL_MAX_LEN);
+            }
+            count--;
+            if (wheel_save(options, count) != 0) {
+                printf("警告：選項已更新但無法寫入檔案。\n");
+            }
+        } else if (choice == 4) {
+            for (i = 0; i < WHEEL_DEFAULT_COUNT; i++) {
+                snprintf(options[i], WHEEL_MAX_LEN, "%s",
+                         WHEEL_DEFAULTS[i]);
+            }
+            count = WHEEL_DEFAULT_COUNT;
+            wheel_save(options, count);
+            printf("已重設為預設選項。\n");
+        } else {
+            printf("無效選項，請重新輸入。\n");
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------- */
 /* 主程式                                                                  */
 /* ---------------------------------------------------------------------- */
 
@@ -816,6 +968,54 @@ int main(int argc, char **argv)
                    CURRENCY_CODES[i], tbl.rates[i]);
         }
         printf("}}\n");
+        return 0;
+    }
+    /* 決策轉盤非互動模式（供 Web 後端以 subprocess 呼叫）：
+       ./smartledger spin                → 使用已儲存／預設選項
+       ./smartledger spin "A|B|C"       → 使用 '|' 分隔的自訂選項
+       成功輸出 {"ok":true,"winner":"…","options":[…]}。 */
+    if ((argc == 2 || argc == 3) && strcmp(argv[1], "spin") == 0) {
+        char options[WHEEL_MAX_OPTIONS][WHEEL_MAX_LEN];
+        int count = 0;
+        int winner;
+        int i;
+
+        if (argc == 3) {
+            count = wheel_parse_inline(argv[2], options,
+                                       WHEEL_MAX_OPTIONS);
+        }
+        if (count == 0) {
+            wheel_load(options, &count);   /* 未給選項：改用已儲存／預設 */
+        }
+        if (count == 0) {
+            printf("{\"ok\":false,\"error\":\"no_options\"}\n");
+            return 1;
+        }
+        winner = wheel_spin(count);
+        printf("{\"ok\":true,\"winner\":");
+        wheel_json_print_string(options[winner]);
+        printf(",\"options\":[");
+        for (i = 0; i < count; i++) {
+            printf("%s", i ? "," : "");
+            wheel_json_print_string(options[i]);
+        }
+        printf("]}\n");
+        return 0;
+    }
+    /* 儲存轉盤選項：./smartledger save_options "A|B|C" */
+    if (argc == 3 && strcmp(argv[1], "save_options") == 0) {
+        char options[WHEEL_MAX_OPTIONS][WHEEL_MAX_LEN];
+        int count = wheel_parse_inline(argv[2], options, WHEEL_MAX_OPTIONS);
+
+        if (count == 0) {
+            printf("{\"ok\":false,\"error\":\"no_options\"}\n");
+            return 1;
+        }
+        if (wheel_save(options, count) != 0) {
+            printf("{\"ok\":false,\"error\":\"write_failed\"}\n");
+            return 1;
+        }
+        printf("{\"ok\":true,\"count\":%d}\n", count);
         return 0;
     }
 
@@ -900,6 +1100,9 @@ int main(int argc, char **argv)
             break;
         case 11:
             handle_currency();
+            break;
+        case 12:
+            handle_wheel();
             break;
         default:
             printf("無效選項，請重新輸入。\n");

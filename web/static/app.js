@@ -84,6 +84,11 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("btn-currency-swap").addEventListener("click", swapCurrencies);
     document.getElementById("btn-rates-refresh").addEventListener("click", () => loadRates(true));
 
+    // 綁定事件：決策轉盤
+    document.getElementById("btn-wheel-spin").addEventListener("click", handleWheelSpin);
+    document.getElementById("wheel-form").addEventListener("submit", handleWheelAdd);
+    document.getElementById("btn-wheel-reset").addEventListener("click", handleWheelReset);
+
     // 綁定事件：自動更新
     document.getElementById("btn-auto-refresh").addEventListener("click", toggleAutoRefresh);
     document.getElementById("btn-refresh-now").addEventListener("click", refreshAll);
@@ -138,6 +143,7 @@ function switchTab(name) {
     if (name === "monthly") loadMonthly();
     if (name === "categories") loadCategories();
     if (name === "currency") loadRates(false);
+    if (name === "wheel") loadWheel();
     if (name === "split") {
         // #split/<群組id>：直接開啟該群組詳情
         const sub = location.hash.split("/")[1];
@@ -1080,6 +1086,182 @@ function swapCurrencies() {
     const tmp = fromSel.value;
     fromSel.value = toSel.value;
     toSel.value = tmp;
+}
+
+// ----------------------------------------------------------------------
+// 決策轉盤模組（選項存於 data/wheel_options.txt，隨機邏輯在 C 版 src/wheel.c）
+// ----------------------------------------------------------------------
+
+const WHEEL_DEFAULTS = ["披薩", "壽司", "拉麵", "炸雞", "漢堡", "火鍋"];
+const WHEEL_MAX_OPTIONS = 20;
+let wheelOptions = [];        // 目前選項（與後端同步）
+let wheelSpinning = false;    // 轉動動畫進行中（防止重複點擊）
+
+async function loadWheel() {
+    const status = document.getElementById("wheel-status");
+    status.textContent = "載入選項中...";
+    try {
+        const res = await fetch(`${API_BASE}/wheel`);
+        const data = await res.json();
+        if (!data.ok) {
+            status.textContent = data.error || "載入失敗。";
+            return;
+        }
+        wheelOptions = data.options;
+        status.textContent = "";
+        renderWheel();
+    } catch (err) {
+        status.textContent = "載入失敗：" + err.message;
+    }
+}
+
+function renderWheel() {
+    const list = document.getElementById("wheel-options");
+    const empty = document.getElementById("wheel-empty");
+    list.innerHTML = "";
+    empty.style.display = wheelOptions.length ? "none" : "block";
+    wheelOptions.forEach((opt, idx) => {
+        const li = document.createElement("li");
+        li.className = "wheel-chip";
+        const span = document.createElement("span");
+        span.textContent = opt;
+        const del = document.createElement("button");
+        del.type = "button";
+        del.textContent = "✕";
+        del.title = "刪除「" + opt + "」";
+        del.addEventListener("click", () => handleWheelDelete(idx));
+        li.appendChild(span);
+        li.appendChild(del);
+        list.appendChild(li);
+    });
+}
+
+async function handleWheelSpin() {
+    if (wheelSpinning) return;
+    const status = document.getElementById("wheel-status");
+    const display = document.getElementById("wheel-display");
+    if (wheelOptions.length === 0) {
+        status.textContent = "請先新增選項。";
+        return;
+    }
+    wheelSpinning = true;
+    status.textContent = "轉動中...";
+    display.classList.remove("winner");
+    try {
+        // 選項已即時儲存，這裡帶入目前清單讓 C 版選出結果
+        const res = await fetch(`${API_BASE}/wheel/spin`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ options: wheelOptions }),
+        });
+        const data = await res.json();
+        if (!data.ok) {
+            status.textContent = data.error || "轉動失敗。";
+            wheelSpinning = false;
+            return;
+        }
+        // 動畫：快速輪播後停在結果上
+        const total = wheelOptions.length;
+        const winnerIdx = data.options.indexOf(data.winner);
+        let step = 0;
+        const spins = 16;   // 輪播幀數（與 C 版終端機動畫一致）
+        await new Promise(resolve => {
+            const timer = setInterval(() => {
+                const pos = ((winnerIdx + total - (spins - step)) % total + total) % total;
+                display.textContent = data.options[pos];
+                step++;
+                if (step >= spins) {
+                    clearInterval(timer);
+                    resolve();
+                }
+            }, 90);
+        });
+        display.textContent = data.winner;
+        display.classList.add("winner");
+        status.textContent = "";
+    } catch (err) {
+        status.textContent = "轉動失敗：" + err.message;
+    }
+    wheelSpinning = false;
+}
+
+async function saveWheelOptions() {
+    const res = await fetch(`${API_BASE}/wheel/options`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ options: wheelOptions }),
+    });
+    const data = await res.json();
+    if (!data.ok) {
+        throw new Error(data.error || "儲存失敗");
+    }
+}
+
+async function handleWheelAdd(e) {
+    e.preventDefault();
+    const status = document.getElementById("wheel-status");
+    const input = document.getElementById("wheel-new-option");
+    const name = input.value.trim();
+    if (!name) {
+        status.textContent = "選項不可空白。";
+        return;
+    }
+    if (name.includes("|")) {
+        status.textContent = "選項不可包含「|」字元。";
+        return;
+    }
+    if (new TextEncoder().encode(name).length > 64) {
+        status.textContent = "單一選項不可超過 64 字元。";
+        return;
+    }
+    if (wheelOptions.length >= WHEEL_MAX_OPTIONS) {
+        status.textContent = `已達選項上限 ${WHEEL_MAX_OPTIONS} 個，請先刪除再新增。`;
+        return;
+    }
+    if (wheelOptions.includes(name)) {
+        status.textContent = `選項「${name}」已存在。`;
+        return;
+    }
+    wheelOptions.push(name);
+    try {
+        await saveWheelOptions();
+        input.value = "";
+        status.textContent = `已新增選項「${name}」。`;
+        renderWheel();
+    } catch (err) {
+        wheelOptions.pop();   // 儲存失敗：還原
+        status.textContent = "儲存失敗：" + err.message;
+    }
+}
+
+async function handleWheelDelete(idx) {
+    if (wheelSpinning) return;
+    const status = document.getElementById("wheel-status");
+    const removed = wheelOptions[idx];
+    wheelOptions.splice(idx, 1);
+    try {
+        await saveWheelOptions();
+        status.textContent = `已刪除選項「${removed}」。`;
+        renderWheel();
+    } catch (err) {
+        wheelOptions.splice(idx, 0, removed);   // 儲存失敗：還原
+        status.textContent = "刪除失敗：" + err.message;
+    }
+}
+
+async function handleWheelReset() {
+    if (wheelSpinning) return;
+    const status = document.getElementById("wheel-status");
+    const prev = wheelOptions;
+    wheelOptions = WHEEL_DEFAULTS.slice();
+    try {
+        await saveWheelOptions();
+        status.textContent = "已重設為預設選項。";
+        renderWheel();
+    } catch (err) {
+        wheelOptions = prev;   // 儲存失敗：還原
+        status.textContent = "重設失敗：" + err.message;
+    }
 }
 
 // ----------------------------------------------------------------------
