@@ -675,6 +675,59 @@ def currency_convert(amount, from_code, to_code):
 
 
 # ----------------------------------------------------------------------
+# 決策轉盤：核心邏輯在 C（src/wheel.c），以 subprocess 呼叫 binary
+# ----------------------------------------------------------------------
+
+WHEEL_MAX_OPTIONS = 20    # 與 C 版 include/wheel.h 一致
+WHEEL_MAX_LEN = 64        # 單一選項最長位元組數（UTF-8）
+
+
+def _validate_wheel_options(options):
+    """驗證並清理轉盤選項清單。
+
+    回傳 (cleaned_list, error)：error 為 None 時 cleaned 可用。
+    """
+    if not isinstance(options, list):
+        return None, "選項格式不正確。"
+    cleaned = []
+    for o in options:
+        o = str(o).strip()
+        if not o:
+            continue
+        if "|" in o:
+            return None, "選項不可包含「|」字元。"
+        if len(o.encode("utf-8")) > WHEEL_MAX_LEN:
+            return None, "單一選項不可超過 64 字元。"
+        if o not in cleaned:      # 去除重複（保留首次出現順序）
+            cleaned.append(o)
+    if len(cleaned) > WHEEL_MAX_OPTIONS:
+        return None, f"選項最多 {WHEEL_MAX_OPTIONS} 個。"
+    return cleaned, None
+
+
+def wheel_spin(options=None):
+    """轉動決策轉盤：呼叫 C binary spin 模式。
+
+    options 為 None 時使用已儲存／預設選項；否則使用傳入選項。
+    """
+    args = ["spin"]
+    if options:
+        args.append("|".join(options))
+    result = _run_c_binary(args)
+    if result is None or not result.get("ok"):
+        return {"ok": False, "error": "轉盤失敗，請稍後再試。"}
+    return result
+
+
+def wheel_save_options(options):
+    """儲存轉盤選項至 data/wheel_options.txt（C binary save_options 模式）。"""
+    result = _run_c_binary(["save_options", "|".join(options)])
+    if result is None or not result.get("ok"):
+        return {"ok": False, "error": "儲存選項失敗，請稍後再試。"}
+    return {"ok": True, "count": len(options)}
+
+
+# ----------------------------------------------------------------------
 # HTTP 請求處理
 # ----------------------------------------------------------------------
 
@@ -748,6 +801,15 @@ class LedgerHandler(BaseHTTPRequestHandler):
         # API：幣別匯率表（C binary rates 模式，含離線快取 fallback）
         if path == "/api/rates":
             self._send_json(currency_rates())
+            return
+
+        # API：取得轉盤目前選項（C binary spin 模式，僅取選項清單）
+        if path == "/api/wheel":
+            result = wheel_spin()
+            if not result.get("ok"):
+                self._send_json(result, 500)
+                return
+            self._send_json({"ok": True, "options": result["options"]})
             return
 
         # API：分類圖示（預設＋自訂合併，僅含仍存在的分類）
@@ -887,6 +949,37 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": "不支援的幣別。"}, 400)
                 return
             self._send_json(currency_convert(amount, from_code, to_code))
+            return
+
+        # API：轉動決策轉盤（C binary spin 模式；可帶自訂選項）
+        if parsed.path == "/api/wheel/spin":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            options = data.get("options")
+            if options is not None:
+                options, err = _validate_wheel_options(options)
+                if err:
+                    self._send_json({"ok": False, "error": err}, 400)
+                    return
+            self._send_json(wheel_spin(options))
+            return
+
+        # API：儲存轉盤選項（C binary save_options 模式）
+        if parsed.path == "/api/wheel/options":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            options, err = _validate_wheel_options(data.get("options"))
+            if err:
+                self._send_json({"ok": False, "error": err}, 400)
+                return
+            if not options:
+                self._send_json({"ok": False, "error": "選項不可空白。"}, 400)
+                return
+            self._send_json(wheel_save_options(options))
             return
 
         # ===== 分帳 API =====

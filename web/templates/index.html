@@ -48,6 +48,7 @@
             <button class="tab" data-tab="report">報表匯出</button>
             <button class="tab" data-tab="advice">AI 助手</button>
             <button class="tab" data-tab="currency">幣別換算</button>
+            <button class="tab" data-tab="wheel">決策轉盤</button>
             <button class="tab" data-tab="split">分帳</button>
         </nav>
 
@@ -236,6 +237,35 @@
                 </table>
             </section>
         </div><!-- /page-currency -->
+
+        <!-- 分頁：決策轉盤（可自訂選項，核心邏輯在 C 版 src/wheel.c） -->
+        <div class="tab-page" id="page-wheel" style="display:none;">
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>決策轉盤</h2>
+                    <div class="panel-actions">
+                        <button id="btn-wheel-reset" class="btn">重設為預設</button>
+                    </div>
+                </div>
+                <p class="hint">選項儲存於 <code>data/wheel_options.txt</code>，隨機選取由 C 版 <code>src/wheel.c</code> 計算。最多 20 個選項，新增或刪除後立即儲存。</p>
+                <p class="ai-status" id="wheel-status"></p>
+                <div class="wheel-stage">
+                    <div class="wheel-display" id="wheel-display">？</div>
+                    <button type="button" class="btn btn-primary" id="btn-wheel-spin">開始轉動</button>
+                </div>
+                <form id="wheel-form" class="wheel-form">
+                    <div class="currency-field">
+                        <label for="wheel-new-option">新增選項</label>
+                        <input type="text" id="wheel-new-option" maxlength="64" placeholder="例： taco">
+                    </div>
+                    <button type="submit" class="btn">新增</button>
+                </form>
+                <ul class="wheel-options" id="wheel-options"></ul>
+                <div class="empty-state" id="wheel-empty" style="display:none;">
+                    目前沒有選項，請先新增。
+                </div>
+            </section>
+        </div><!-- /page-wheel -->
 
         <!-- 分頁六：分帳（群組共同支出，與個人記帳完全獨立） -->
         <div class="tab-page" id="page-split" style="display:none;">
