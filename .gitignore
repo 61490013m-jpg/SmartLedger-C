@@ -12,6 +12,7 @@ data/rates_cache.json
 data/wheel_options.txt
 include/config.h
 web/ai_config.json
+data/user_ai/
 opencode.jsonc
 
 # 系統檔案

@@ -198,6 +198,16 @@
         <div class="tab-page" id="page-advice" style="display:none;">
             <section class="panel">
                 <div class="panel-header">
+                    <h2>AI 設定</h2>
+                    <div class="panel-actions">
+                        <span class="ai-status" id="ai-settings-source"></span>
+                        <button id="btn-ai-settings" class="btn">自備 AI 端點</button>
+                    </div>
+                </div>
+                <p class="hint">預設使用內建 AI 模型。若你有自己的 AI 服務（例如手機／電腦的 Ollama、LM Studio 或任何 OpenAI 相容 API），可在此填入端點與金鑰，AI 記帳、財務健檢與智能問答都會改用你的設定；設定依帳號儲存於伺服器。</p>
+            </section>
+            <section class="panel">
+                <div class="panel-header">
                     <h2>AI 財務健檢</h2>
                     <div class="panel-actions">
                         <button id="btn-ai-advice" class="btn btn-primary">產生分析與建議</button>
@@ -504,6 +514,39 @@
                 <p class="ai-status" id="group-edit-status"></p>
                 <div class="form-actions">
                     <button type="button" class="btn" id="btn-group-edit-cancel">取消</button>
+                    <button type="submit" class="btn btn-primary">儲存</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 自備 AI 設定 Modal（需求⑤：端點／金鑰／模型，依帳號儲存） -->
+    <div class="modal" id="ai-settings-modal" style="display:none;">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>自備 AI 設定</h3>
+                <button class="btn-close" id="btn-ai-settings-close">×</button>
+            </div>
+            <form id="ai-settings-form">
+                <div class="form-group">
+                    <label for="ai-settings-url">端點 URL（OpenAI 相容 chat completions）</label>
+                    <input type="text" id="ai-settings-url" maxlength="300"
+                           placeholder="例：http://192.168.1.10:11434/v1/chat/completions">
+                </div>
+                <div class="form-group">
+                    <label for="ai-settings-key">API 金鑰</label>
+                    <input type="password" id="ai-settings-key" maxlength="200"
+                           placeholder="本地模型（Ollama／LM Studio）可留空">
+                </div>
+                <div class="form-group">
+                    <label for="ai-settings-model">模型名稱</label>
+                    <input type="text" id="ai-settings-model" maxlength="100"
+                           placeholder="例：llama3、qwen2.5、local-35b">
+                </div>
+                <p class="ai-status" id="ai-settings-status"></p>
+                <div class="form-actions">
+                    <button type="button" class="btn" id="btn-ai-settings-clear">清除，改用內建 AI</button>
+                    <button type="button" class="btn" id="btn-ai-settings-test">測試連線</button>
                     <button type="submit" class="btn btn-primary">儲存</button>
                 </div>
             </form>

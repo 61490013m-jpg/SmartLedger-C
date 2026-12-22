@@ -99,6 +99,15 @@ document.addEventListener("DOMContentLoaded", async () => {
     // 綁定事件：AI 智能記帳（多行輸入以 Enter 換行，點按鈕解析）
     document.getElementById("btn-ai-parse").addEventListener("click", handleAiParse);
 
+    // 綁定事件：需求⑤ 自備 AI 設定
+    document.getElementById("btn-ai-settings").addEventListener("click", openAiSettings);
+    document.getElementById("btn-ai-settings-close").addEventListener("click", () => {
+        document.getElementById("ai-settings-modal").style.display = "none";
+    });
+    document.getElementById("ai-settings-form").addEventListener("submit", saveAiSettings);
+    document.getElementById("btn-ai-settings-test").addEventListener("click", testAiSettings);
+    document.getElementById("btn-ai-settings-clear").addEventListener("click", clearAiSettings);
+
     // 綁定事件：幣別換算
     document.getElementById("currency-form").addEventListener("submit", handleCurrencyConvert);
     document.getElementById("btn-currency-swap").addEventListener("click", swapCurrencies);
@@ -329,6 +338,7 @@ async function refreshAll() {
         loadRecords(),
         loadStats(),
         loadCategories(),
+        refreshAiSettings(),
     ]);
     setRefreshStatus();
 }
@@ -1062,6 +1072,113 @@ function setAiStatus(msg, kind) {
     const el = document.getElementById("ai-status");
     el.textContent = msg;
     el.className = "ai-status" + (kind ? " ai-" + kind : "");
+}
+
+// ----------------------------------------------------------------------
+// 需求⑤：自備 AI 設定（端點／金鑰／模型，依帳號儲存於伺服器）
+// ----------------------------------------------------------------------
+
+async function refreshAiSettings() {
+    // 更新 AI 助手頁的「目前來源」提示
+    const el = document.getElementById("ai-settings-source");
+    if (!el) return;
+    try {
+        const res = await fetch(`${API_BASE}/ai-settings`);
+        const s = await res.json();
+        if (res.ok && s.active === "user") {
+            el.textContent = "目前使用自備 AI：" + s.base_url;
+        } else if (res.ok && s.builtin_available) {
+            el.textContent = "目前使用內建 AI（" + s.builtin_model + "）";
+        } else {
+            el.textContent = "尚未設定 AI 端點";
+        }
+    } catch (e) {
+        el.textContent = "";
+    }
+}
+
+function setAiSettingsStatus(msg, kind) {
+    const el = document.getElementById("ai-settings-status");
+    el.textContent = msg;
+    el.className = "ai-status" + (kind ? " ai-" + kind : "");
+}
+
+async function openAiSettings() {
+    document.getElementById("ai-settings-modal").style.display = "flex";
+    setAiSettingsStatus("", "");
+    document.getElementById("ai-settings-key").value = "";
+    try {
+        const res = await fetch(`${API_BASE}/ai-settings`);
+        const s = await res.json();
+        if (res.ok) {
+            document.getElementById("ai-settings-url").value = s.base_url || "";
+            document.getElementById("ai-settings-model").value = s.model || "";
+            document.getElementById("ai-settings-key").placeholder =
+                s.api_key_masked ? "已儲存：" + s.api_key_masked + "（留空不更改）"
+                                 : "本地模型（Ollama／LM Studio）可留空";
+        }
+    } catch (e) { /* 離線時仍可手動輸入 */ }
+}
+
+async function saveAiSettings(e) {
+    e.preventDefault();
+    setAiSettingsStatus("儲存中…", "loading");
+    try {
+        const res = await fetch(`${API_BASE}/ai-settings`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                base_url: document.getElementById("ai-settings-url").value.trim(),
+                model: document.getElementById("ai-settings-model").value.trim(),
+                api_key: document.getElementById("ai-settings-key").value,
+            }),
+        });
+        const s = await res.json();
+        if (s.ok) {
+            setAiSettingsStatus(s.message, "success");
+            document.getElementById("ai-settings-key").value = "";
+            refreshAiSettings();
+        } else {
+            setAiSettingsStatus(s.error || "儲存失敗。", "error");
+        }
+    } catch (err) {
+        setAiSettingsStatus("網路錯誤：" + err.message, "error");
+    }
+}
+
+async function testAiSettings() {
+    setAiSettingsStatus("測試連線中（最多 30 秒）…", "loading");
+    try {
+        const res = await fetch(`${API_BASE}/ai-settings/test`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                base_url: document.getElementById("ai-settings-url").value.trim(),
+                model: document.getElementById("ai-settings-model").value.trim(),
+                api_key: document.getElementById("ai-settings-key").value,
+            }),
+        });
+        const s = await res.json();
+        setAiSettingsStatus(s.ok ? s.message : (s.error || "連線失敗。"),
+                            s.ok ? "success" : "error");
+    } catch (err) {
+        setAiSettingsStatus("網路錯誤：" + err.message, "error");
+    }
+}
+
+async function clearAiSettings() {
+    if (!confirm("確定清除自備 AI 設定？之後將改用內建 AI。")) return;
+    try {
+        const res = await fetch(`${API_BASE}/ai-settings`, { method: "DELETE" });
+        const s = await res.json();
+        setAiSettingsStatus(s.message || "已清除。", "success");
+        document.getElementById("ai-settings-url").value = "";
+        document.getElementById("ai-settings-model").value = "";
+        document.getElementById("ai-settings-key").value = "";
+        refreshAiSettings();
+    } catch (err) {
+        setAiSettingsStatus("網路錯誤：" + err.message, "error");
+    }
 }
 
 // ----------------------------------------------------------------------
