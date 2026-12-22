@@ -1010,7 +1010,11 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
         # ===== 分帳 API（資料存於 data/shared/，與個人記帳無關） =====
         if path == "/api/groups":
-            self._send_json(split_store.list_groups())
+            # 需求③：只回傳目前登入帳號「有成員身分」的群組
+            username = self._session_username()
+            member_name = (DEMO_USERS[username]["name"]
+                           if username else None)
+            self._send_json(split_store.list_groups(member_name))
             return
 
         if path.startswith("/api/groups/"):
@@ -1279,6 +1283,28 @@ class LedgerHandler(BaseHTTPRequestHandler):
                              "icons": merged_category_icons(load_categories())})
             return
 
+        # 分帳：建立者重新命名群組（需求②）
+        # 路徑 /api/groups/<gid>；body {"name": "新名稱", "owner_key": "..."}
+        if parsed.path.startswith("/api/groups/"):
+            parts = parsed.path.split("/")
+            if len(parts) == 4 and parts[3].isdigit():
+                data = self._read_body()
+                if data is None:
+                    self._send_json({"error": "Invalid JSON"}, 400)
+                    return
+                group, err = split_store.rename_group(
+                    int(parts[3]),
+                    data.get("owner_key"),
+                    data.get("name"))
+                if err:
+                    self._send_json({"error": err}, 403)
+                    return
+                self._send_json({"ok": True, "group": {
+                    "group_id": group["group_id"],
+                    "name": group["name"],
+                }})
+                return
+
         if not parsed.path.startswith("/api/records/"):
             self.send_error(404, "Not found")
             return
@@ -1334,6 +1360,19 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 owner_key = qs.get("owner_key", [None])[0]
                 ok, err = split_store.delete_expense(
                     int(parts[3]), int(parts[5]), member_id, owner_key)
+                if not ok:
+                    self._send_json({"error": err}, 403)
+                    return
+                self._send_json({"ok": True})
+                return
+
+        # 刪除分帳群組（需求②，僅建立者）：路徑 /api/groups/<gid>?owner_key=...
+        # 注意：需在支出刪除路由之前判斷，但支出路徑含 /expenses/ 不受影響
+        if parsed.path.startswith("/api/groups/"):
+            parts = parsed.path.split("/")
+            if len(parts) == 4 and parts[3].isdigit():
+                owner_key = parse_qs(parsed.query).get("owner_key", [None])[0]
+                ok, err = split_store.delete_group(int(parts[3]), owner_key)
                 if not ok:
                     self._send_json({"error": err}, 403)
                     return
