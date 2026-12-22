@@ -255,6 +255,13 @@ static int manual_input_record(Record *rec, const Record *base)
     if (ui_read_line("備註（可空白）：", rec->note, sizeof(rec->note)) != 0) {
         return -1;
     }
+
+    /* 幣別：CLI 暫不提供選擇，沿用原值（修改時）或預設 TWD */
+    if (base != NULL && base->currency[0] != '\0') {
+        snprintf(rec->currency, sizeof(rec->currency), "%s", base->currency);
+    } else {
+        snprintf(rec->currency, sizeof(rec->currency), "%s", "TWD");
+    }
     return 0;
 }
 
@@ -282,8 +289,9 @@ static void handle_add(Ledger *ledger)
         snprintf(rec.category, sizeof(rec.category), "%s", parsed.category);
         rec.amount = parsed.amount;
         snprintf(rec.note, sizeof(rec.note), "%s", parsed.note);
-        /* AI 解析不含付款方式，預設「現金」（可於預覽後修改帳目調整） */
+        /* AI 解析不含付款方式與幣別，預設「現金」「TWD」（可於預覽後修改帳目調整） */
         snprintf(rec.payment, sizeof(rec.payment), "%s", "現金");
+        snprintf(rec.currency, sizeof(rec.currency), "%s", "TWD");
         printf("AI 解析成功，已代入以下帳目。\n");
     } else {
         if (text[0] != '\0') {
