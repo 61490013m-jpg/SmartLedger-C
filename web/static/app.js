@@ -46,6 +46,14 @@ let latestStats = null;
 // 預算警示折算 TWD 用的匯率（與幣別換算共用 currencyRates，另行快取）
 let statsRatesLoaded = false;
 
+// 需求⑥：帳目照片（Modal 內暫存）
+// photoDataUri：新選／新拍的 data URI（null＝沒選）
+// photoRemoved：編輯既有帳目時按「移除照片」（儲存時送 photo:"" 清伺服器檔）
+// existingPhoto：編輯中的帳目既有照片檔名（空字串＝無照片）
+let photoDataUri = null;
+let photoRemoved = false;
+let existingPhoto = "";
+
 // ----------------------------------------------------------------------
 // 初始化
 // ----------------------------------------------------------------------
@@ -65,6 +73,17 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("record-form").addEventListener("submit", handleSubmit);
     document.getElementById("search-input").addEventListener("input", renderTable);
     document.getElementById("budget-input").addEventListener("input", updateBudgetWarning);
+
+    // 綁定事件：需求⑥ 帳目照片（拍照／上傳／移除）
+    document.getElementById("btn-photo-camera").addEventListener("click", () => {
+        document.getElementById("form-photo-camera").click();
+    });
+    document.getElementById("btn-photo-upload").addEventListener("click", () => {
+        document.getElementById("form-photo-upload").click();
+    });
+    document.getElementById("form-photo-camera").addEventListener("change", handlePhotoFile);
+    document.getElementById("form-photo-upload").addEventListener("change", handlePhotoFile);
+    document.getElementById("btn-photo-remove").addEventListener("click", removePhoto);
 
     // 綁定事件：時間區間篩選（摘要＋圖表＋列表）
     document.getElementById("range-select").addEventListener("change", handleRangeChange);
@@ -539,6 +558,11 @@ function renderTable() {
             <td>${escapeHtml(r.payment || "現金")}</td>
             <td>${escapeHtml(cur)}</td>
             <td>${escapeHtml(r.note)}</td>
+            <td>${r.photo
+                ? `<a href="/photos/${encodeURIComponent(r.photo)}" target="_blank" rel="noopener">`
+                  + `<img class="record-thumb" src="/photos/${encodeURIComponent(r.photo)}" alt="帳目照片">`
+                  + `</a>`
+                : ""}</td>
             <td>
                 <button class="btn btn-sm btn-edit" onclick="editRecord(${r.id})">編輯</button>
                 <button class="btn btn-sm btn-delete" onclick="deleteRecord(${r.id})">刪除</button>
@@ -1270,6 +1294,54 @@ async function handleAiAdvice() {
 }
 
 // ----------------------------------------------------------------------
+// 需求⑥：帳目照片（拍照／上傳／預覽／移除）
+// ----------------------------------------------------------------------
+
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024;   // 與後端上限一致
+
+// file input change：把選取的圖片讀成 data URI 並顯示預覽
+function handlePhotoFile(e) {
+    const file = e.target.files && e.target.files[0];
+    e.target.value = "";   // 清空讓同一檔案可重複選取
+    if (!file) return;
+
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
+        alert("僅支持 JPEG／PNG／WebP 圖片。");
+        return;
+    }
+    if (file.size > PHOTO_MAX_BYTES) {
+        alert("照片超過 5MB 上限。");
+        return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+        photoDataUri = reader.result;
+        photoRemoved = false;
+        showPhotoPreview(photoDataUri);
+    };
+    reader.onerror = () => alert("照片讀取失敗，請重試。");
+    reader.readAsDataURL(file);
+}
+
+// 移除照片：有新選的圖就丟棄；編輯既有帳目時標記刪除（儲存送 photo:""）
+function removePhoto() {
+    photoDataUri = null;
+    if (existingPhoto) photoRemoved = true;
+    hidePhotoPreview();
+}
+
+function showPhotoPreview(src) {
+    document.getElementById("photo-preview-img").src = src;
+    document.getElementById("photo-preview").style.display = "flex";
+}
+
+function hidePhotoPreview() {
+    document.getElementById("photo-preview").style.display = "none";
+    document.getElementById("photo-preview-img").src = "";
+}
+
+// ----------------------------------------------------------------------
 // Modal 控制
 // ----------------------------------------------------------------------
 
@@ -1283,6 +1355,16 @@ function openModal(record = null) {
     document.getElementById("ai-input").value = "";
     setAiStatus("", "");
     hideBatchPreview();
+
+    // 需求⑥：重設照片狀態（編輯時顯示既有照片）
+    photoDataUri = null;
+    photoRemoved = false;
+    existingPhoto = record ? (record.photo || "") : "";
+    if (existingPhoto) {
+        showPhotoPreview(`/photos/${encodeURIComponent(existingPhoto)}`);
+    } else {
+        hidePhotoPreview();
+    }
 
     if (record) {
         title.textContent = "編輯帳目";
@@ -1327,6 +1409,13 @@ function handleSubmit(e) {
         currency: document.getElementById("form-currency").value,
         note: document.getElementById("form-note").value,
     };
+
+    // 需求⑥：有新照片送 photo_data（data URI）；移除既有照片送 photo:""
+    if (photoDataUri) {
+        record.photo_data = photoDataUri;
+    } else if (photoRemoved) {
+        record.photo = "";
+    }
 
     if (id) {
         saveRecord(record, parseInt(id));

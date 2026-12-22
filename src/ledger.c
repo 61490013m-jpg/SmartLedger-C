@@ -367,9 +367,9 @@ int ledger_load_csv(Ledger *ledger, const char *path)
         char *rest = trim(p);
 
         /* 收集所有引號外的逗號位置：note 內部（含引號包裹）的逗號
-         * 不算欄位分隔。最後兩逗號分別為 payment／currency 的分隔，
-         * 僅有一逗號時為舊 7 欄格式（只有 payment）。 */
-        char *outer_commas[8];
+         * 不算欄位分隔。最後三逗號分別為 payment／currency／photo 的
+         * 分隔；兩逗號為 8 欄格式（無 photo）、一逗號為 7 欄舊格式。 */
+        char *outer_commas[10];
         int comma_count = 0;
         {
             char *c = rest;
@@ -388,7 +388,17 @@ int ledger_load_csv(Ledger *ledger, const char *path)
         char *note = rest;
         char *payment = NULL;
         char *currency = NULL;
-        if (comma_count >= 2) {
+        char *photo = NULL;
+        if (comma_count >= 3) {
+            /* 9 欄格式：note,payment,currency,photo */
+            photo = trim(outer_commas[comma_count - 1] + 1);
+            *outer_commas[comma_count - 1] = '\0';
+            currency = trim(outer_commas[comma_count - 2] + 1);
+            *outer_commas[comma_count - 2] = '\0';
+            payment = trim(outer_commas[comma_count - 3] + 1);
+            *outer_commas[comma_count - 3] = '\0';
+            note = rest;
+        } else if (comma_count == 2) {
             /* 8 欄格式：note,payment,currency */
             currency = trim(outer_commas[comma_count - 1] + 1);
             *outer_commas[comma_count - 1] = '\0';
@@ -435,6 +445,15 @@ int ledger_load_csv(Ledger *ledger, const char *path)
             snprintf(rec.currency, sizeof(rec.currency), "%s", "TWD");
         }
 
+        /* 照片檔名：舊格式列無此欄位時留空 */
+        if (photo != NULL && photo[0] != '\0') {
+            strncpy(rec.photo, photo, sizeof(rec.photo) - 1);
+            rec.photo[sizeof(rec.photo) - 1] = '\0';
+            unquote_field(rec.photo);
+        } else {
+            rec.photo[0] = '\0';
+        }
+
         if (ledger_add(ledger, &rec) != 0) {
             fclose(fp);
             return -1;
@@ -456,7 +475,7 @@ int ledger_save_csv(const Ledger *ledger, const char *path)
         return -1;
     }
 
-    fprintf(fp, "id,date,type,category,amount,note,payment,currency\n");
+    fprintf(fp, "id,date,type,category,amount,note,payment,currency,photo\n");
 
     for (size_t i = 0; i < ledger->count; i++) {
         const Record *r = &ledger->items[i];
@@ -469,6 +488,8 @@ int ledger_save_csv(const Ledger *ledger, const char *path)
         csv_write_field(fp, r->payment);
         fputc(',', fp);
         csv_write_field(fp, r->currency[0] != '\0' ? r->currency : "TWD");
+        fputc(',', fp);
+        csv_write_field(fp, r->photo);
         fputc('\n', fp);
     }
 

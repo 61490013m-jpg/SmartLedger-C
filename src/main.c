@@ -386,6 +386,7 @@ static void handle_update(Ledger *ledger)
 
     memset(&updated, 0, sizeof(updated));
     updated.id = id;
+    snprintf(updated.photo, sizeof(updated.photo), "%s", old->photo); /* 保留既有照片 */
     if (manual_input_record(&updated, old) != 0) {
         return;
     }
