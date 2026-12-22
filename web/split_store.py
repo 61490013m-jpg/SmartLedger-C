@@ -219,20 +219,73 @@ def join_by_token(token, name):
     return {"member": member, "group": group}, None
 
 
-def list_groups():
-    """群組列表（不含 token／owner_key 等敏感欄位）。"""
+def list_groups(member_name=None):
+    """群組列表（不含 token／owner_key 等敏感欄位）。
+
+    member_name 不為 None 時，只回傳該名稱「有成員身分」的群組
+    （需求③：使用者只看得到自己加入／建立的群組）。
+    """
     groups = load_groups()
     members = load_members()
     result = []
     for g in groups:
+        count = sum(1 for m in members
+                    if m["group_id"] == g["group_id"])
+        if member_name is not None:
+            is_member = any(m["group_id"] == g["group_id"]
+                            and m["name"] == member_name
+                            for m in members)
+            if not is_member:
+                continue
         result.append({
             "group_id": g["group_id"],
             "name": g["name"],
             "created_at": g["created_at"],
-            "member_count": sum(1 for m in members
-                                if m["group_id"] == g["group_id"]),
+            "member_count": count,
         })
     return result
+
+
+def rename_group(group_id, owner_key, new_name):
+    """建立者重新命名群組。回傳 (group, error)。"""
+    new_name = _clean_name(new_name)
+    if not new_name:
+        return None, "群組名稱不可為空"
+
+    groups = load_groups()
+    group = next((g for g in groups if g["group_id"] == group_id), None)
+    if group is None:
+        return None, "群組不存在"
+
+    if not owner_key or not secrets.compare_digest(group["owner_key"],
+                                                   str(owner_key)):
+        return None, "無權限：僅建立者可重新命名群組"
+
+    group["name"] = new_name
+    _write_rows(GROUPS_CSV, GROUP_FIELDS, groups)
+    return group, None
+
+
+def delete_group(group_id, owner_key):
+    """建立者刪除群組，並級聯刪除其成員與支出。回傳 (ok, error)。"""
+    groups = load_groups()
+    group = next((g for g in groups if g["group_id"] == group_id), None)
+    if group is None:
+        return False, "群組不存在"
+
+    if not owner_key or not secrets.compare_digest(group["owner_key"],
+                                                   str(owner_key)):
+        return False, "無權限：僅建立者可刪除群組"
+
+    _write_rows(GROUPS_CSV, GROUP_FIELDS,
+                [g for g in groups if g["group_id"] != group_id])
+    _write_rows(MEMBERS_CSV, MEMBER_FIELDS,
+                [m for m in load_members()
+                 if m["group_id"] != group_id])
+    _write_rows(EXPENSES_CSV, EXPENSE_FIELDS,
+                [e for e in load_expenses()
+                 if e["group_id"] != group_id])
+    return True, None
 
 
 def get_group_detail(group_id, owner_key=None):

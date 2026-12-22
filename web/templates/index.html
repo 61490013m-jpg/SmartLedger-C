@@ -318,6 +318,8 @@
                     <h2 id="detail-group-name">群組</h2>
                     <div class="panel-actions">
                         <button class="btn" id="btn-detail-back">← 回群組列表</button>
+                        <button class="btn" id="btn-detail-rename" style="display:none;">改名</button>
+                        <button class="btn btn-delete" id="btn-detail-delete" style="display:none;">刪除群組</button>
                         <button class="btn btn-primary" id="btn-add-expense">＋ 記一筆支出</button>
                     </div>
                 </div>
@@ -482,6 +484,27 @@
                 <div class="form-actions">
                     <button type="button" class="btn" id="btn-group-cancel">取消</button>
                     <button type="submit" class="btn btn-primary">建立</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- 重新命名分帳群組 Modal（僅建立者，需求②） -->
+    <div class="modal" id="group-edit-modal" style="display:none;">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3>重新命名群組</h3>
+                <button class="btn-close" id="btn-group-edit-close">×</button>
+            </div>
+            <form id="group-edit-form">
+                <div class="form-group">
+                    <label>新群組名稱</label>
+                    <input type="text" id="group-edit-name" maxlength="32" required>
+                </div>
+                <p class="ai-status" id="group-edit-status"></p>
+                <div class="form-actions">
+                    <button type="button" class="btn" id="btn-group-edit-cancel">取消</button>
+                    <button type="submit" class="btn btn-primary">儲存</button>
                 </div>
             </form>
         </div>

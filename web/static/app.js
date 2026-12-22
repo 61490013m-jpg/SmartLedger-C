@@ -122,6 +122,12 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("btn-group-cancel").addEventListener("click", closeGroupModal);
     document.getElementById("group-form").addEventListener("submit", handleCreateGroup);
     document.getElementById("btn-detail-back").addEventListener("click", showGroupList);
+    document.getElementById("btn-detail-rename").addEventListener("click", () => {
+        if (currentGroupId) openGroupEdit(currentGroupId, currentGroupDetail?.name);
+    });
+    document.getElementById("btn-detail-delete").addEventListener("click", () => {
+        if (currentGroupId) handleDeleteGroup(currentGroupId);
+    });
     document.getElementById("btn-add-expense").addEventListener("click", openExpenseModal);
     document.getElementById("btn-expense-close").addEventListener("click", closeExpenseModal);
     document.getElementById("btn-expense-cancel").addEventListener("click", closeExpenseModal);
@@ -131,6 +137,24 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("btn-copy-link").addEventListener("click", copyShareLink);
     document.getElementById("group-modal").addEventListener("click", (e) => {
         if (e.target.id === "group-modal") closeGroupModal();
+    });
+    // 需求②：群組卡片上的改名／刪除按鈕（事件委派）
+    document.getElementById("group-list").addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-action]");
+        if (!btn) return;
+        e.stopPropagation();   // 避免觸發卡片的 openGroup
+        const gid = Number(btn.dataset.gid);
+        if (btn.dataset.action === "edit") {
+            openGroupEdit(gid, btn.dataset.name);
+        } else if (btn.dataset.action === "delete") {
+            handleDeleteGroup(gid);
+        }
+    });
+    document.getElementById("btn-group-edit-close").addEventListener("click", closeGroupEditModal);
+    document.getElementById("btn-group-edit-cancel").addEventListener("click", closeGroupEditModal);
+    document.getElementById("group-edit-form").addEventListener("submit", handleGroupRename);
+    document.getElementById("group-edit-modal").addEventListener("click", (e) => {
+        if (e.target.id === "group-edit-modal") closeGroupEditModal();
     });
     document.getElementById("expense-modal").addEventListener("click", (e) => {
         if (e.target.id === "expense-modal") closeExpenseModal();
@@ -1552,11 +1576,18 @@ function renderGroupList(groups) {
                 ? `<span class="chip chip-owner">建立者</span>`
                 : `<span class="chip chip-joined">已加入</span>`)
             : "";
+        // 需求②：建立者可重新命名／刪除群組
+        const ownerBtns = identity?.owner_key ? `
+            <div class="group-card-actions">
+                <button class="btn btn-small" data-action="edit" data-gid="${g.group_id}" data-name="${escapeHtml(g.name)}">改名</button>
+                <button class="btn btn-small btn-delete" data-action="delete" data-gid="${g.group_id}">刪除</button>
+            </div>` : "";
         return `
             <div class="group-card" onclick="openGroup(${g.group_id})">
                 <div class="group-card-name">${escapeHtml(g.name)}</div>
                 <div class="group-card-meta">${g.member_count} 位成員・建立於 ${escapeHtml(g.created_at)}</div>
                 ${badge}
+                ${ownerBtns}
             </div>`;
     }).join("");
 }
@@ -1611,6 +1642,91 @@ async function handleCreateGroup(e) {
     }
 }
 
+// ----- 群組管理：改名／刪除（僅建立者，需求②） -----
+
+let editingGroupId = null;   // 改名 Modal 作用中的群組
+
+function openGroupEdit(groupId, currentName) {
+    const identity = myIdentity(groupId);
+    if (!identity?.owner_key) return;
+    editingGroupId = groupId;
+    if (!currentName && currentGroupDetail?.group_id === groupId) {
+        currentName = currentGroupDetail.name;
+    }
+    document.getElementById("group-edit-name").value = currentName || "";
+    document.getElementById("group-edit-status").textContent = "";
+    document.getElementById("group-edit-modal").style.display = "flex";
+    document.getElementById("group-edit-name").focus();
+}
+
+function closeGroupEditModal() {
+    document.getElementById("group-edit-modal").style.display = "none";
+    editingGroupId = null;
+}
+
+async function handleGroupRename(e) {
+    e.preventDefault();
+    const status = document.getElementById("group-edit-status");
+    const input = document.getElementById("group-edit-name");
+    const groupId = editingGroupId;
+    if (!groupId) return;
+    const identity = myIdentity(groupId);
+    if (!identity?.owner_key) {
+        status.textContent = "無權限：僅建立者可改名。";
+        return;
+    }
+
+    try {
+        const res = await fetch(`${API_BASE}/groups/${groupId}`, {
+            method: "PUT",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                name: input.value.trim(),
+                owner_key: identity.owner_key,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "改名失敗");
+        closeGroupEditModal();
+        if (currentGroupDetail?.group_id === groupId) {
+            // 詳情頁開啟中：直接更新標題並重新載入明細
+            currentGroupDetail.name = data.group.name;
+            renderGroupDetail();
+        }
+        await loadSplitGroups();
+    } catch (err) {
+        status.textContent = err.message;
+    }
+}
+
+async function handleDeleteGroup(groupId) {
+    const identity = myIdentity(groupId);
+    if (!identity?.owner_key) return;
+    if (!confirm("確定要刪除此群組？\n群組的成員與所有共同支出紀錄將一併刪除，無法復原。")) {
+        return;
+    }
+    try {
+        const res = await fetch(
+            `${API_BASE}/groups/${groupId}?owner_key=${encodeURIComponent(identity.owner_key)}`,
+            { method: "DELETE" });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || "刪除失敗");
+        // 清除本地身分紀錄，避免殘留
+        const store = splitIdentities();
+        delete store[groupId];
+        localStorage.setItem("splitIdentities", JSON.stringify(store));
+        // 若正開啟著被刪的群組，返回列表頁
+        if (currentGroupId === groupId) {
+            currentGroupId = null;
+            currentGroupDetail = null;
+            showGroupList();
+        }
+        await loadSplitGroups();
+    } catch (err) {
+        splitStatus("刪除群組失敗：" + err.message, true);
+    }
+}
+
 // ----- 群組詳情 -----
 
 async function openGroup(groupId) {
@@ -1650,6 +1766,13 @@ function renderGroupDetail() {
 
     document.getElementById("detail-group-name").textContent =
         d.name + (d.is_owner ? "（建立者）" : "");
+
+    // 需求②：僅建立者可見改名／刪除按鈕
+    const isOwnerLocal = Boolean(identity && identity.owner_key);
+    document.getElementById("btn-detail-rename").style.display =
+        isOwnerLocal ? "inline-block" : "none";
+    document.getElementById("btn-detail-delete").style.display =
+        isOwnerLocal ? "inline-block" : "none";
 
     // 分享連結：僅建立者可見
     const shareBox = document.getElementById("share-box");
