@@ -37,6 +37,15 @@ let chartInstance = null;
 let autoRefreshTimer = null;
 let currentUser = null;     // 登入使用者 { username, name }
 
+// 時間區間篩選：摘要卡片、圖表與帳目列表只統計／顯示選定範圍
+let rangeFilter = { mode: "all", start: "", end: "" };
+// 分類排除：圖表佔比計算時跳過這些分類（例如排除學費只看其他）
+let excludedCats = new Set();
+// 最新一次的統計資料（供分類排除重繪圖表時重用）
+let latestStats = null;
+// 預算警示折算 TWD 用的匯率（與幣別換算共用 currencyRates，另行快取）
+let statsRatesLoaded = false;
+
 // ----------------------------------------------------------------------
 // 初始化
 // ----------------------------------------------------------------------
@@ -47,6 +56,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (!authed) return;   // 已導向登入頁，中止初始化
 
     refreshAll();
+    ensureStatsRates();   // 載入匯率供預算警示折算 TWD（失敗不影響其他功能）
 
     // 綁定事件：帳目
     document.getElementById("btn-add").addEventListener("click", () => openModal());
@@ -55,6 +65,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("record-form").addEventListener("submit", handleSubmit);
     document.getElementById("search-input").addEventListener("input", renderTable);
     document.getElementById("budget-input").addEventListener("input", updateBudgetWarning);
+
+    // 綁定事件：時間區間篩選（摘要＋圖表＋列表）
+    document.getElementById("range-select").addEventListener("change", handleRangeChange);
+    document.getElementById("range-start").addEventListener("change", handleRangeChange);
+    document.getElementById("range-end").addEventListener("change", handleRangeChange);
 
     // 綁定事件：分頁
     document.getElementById("tabs").addEventListener("click", (e) => {
@@ -198,6 +213,89 @@ function switchTab(name) {
 }
 
 // ----------------------------------------------------------------------
+// 時間區間篩選＋幣別折算輔助
+// ----------------------------------------------------------------------
+
+// 本地日期格式化為 YYYY-MM-DD（避免 toISOString 的 UTC 時區誤差）
+function fmtDate(d) {
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, "0");
+    const day = String(d.getDate()).padStart(2, "0");
+    return `${y}-${m}-${day}`;
+}
+
+// 依目前選定的區間模式回傳 { start, end }（皆為 YYYY-MM-DD 或空字串）
+function getRangeStartEnd() {
+    const mode = rangeFilter.mode;
+    if (mode === "custom") {
+        return { start: rangeFilter.start || "", end: rangeFilter.end || "" };
+    }
+    const now = new Date();
+    if (mode === "month") {
+        return { start: fmtDate(new Date(now.getFullYear(), now.getMonth(), 1)), end: fmtDate(now) };
+    }
+    if (mode === "week") {
+        // 本週一為起點：getDay() 0=週日，往回推至週一
+        const start = new Date(now);
+        const daysSinceMonday = (now.getDay() + 6) % 7;
+        start.setDate(now.getDate() - daysSinceMonday);
+        return { start: fmtDate(start), end: fmtDate(now) };
+    }
+    return { start: "", end: "" };
+}
+
+// 帳目列表／預算警示用的過濾後帳目（依目前區間）
+function filteredRecords() {
+    const { start, end } = getRangeStartEnd();
+    if (!start && !end) return allRecords;
+    return allRecords.filter(r => {
+        if (start && r.date < start) return false;
+        if (end && r.date > end) return false;
+        return true;
+    });
+}
+
+// silent 載入匯率供預算警示折算（不更新幣別換算分頁 UI）
+async function ensureStatsRates() {
+    if (statsRatesLoaded && currencyRates) return;
+    try {
+        const res = await fetch(`${API_BASE}/rates`);
+        const data = await res.json();
+        if (data.ok && data.rates) {
+            currencyRates = data.rates;
+            statsRatesLoaded = true;
+        }
+    } catch (e) { /* 靜默失敗：退回不折算 */ }
+}
+
+// 將某幣別金額折算為 TWD（無匯率表或不明幣別時原值返回）
+function toTwd(amount, currency) {
+    if (!currencyRates || !currency || currency === "TWD") return amount;
+    const rateCur = currencyRates[currency];
+    const rateTwd = currencyRates["TWD"];
+    if (!rateCur || !rateTwd) return amount;
+    return amount * rateTwd / rateCur;
+}
+
+// 區間選單／自訂起訖改變：重算列表與統計
+function handleRangeChange() {
+    const mode = document.getElementById("range-select").value;
+    rangeFilter.mode = mode;
+    const custom = document.getElementById("range-custom");
+    if (mode === "custom") {
+        custom.style.display = "inline";
+        rangeFilter.start = document.getElementById("range-start").value;
+        rangeFilter.end = document.getElementById("range-end").value;
+    } else {
+        custom.style.display = "none";
+        rangeFilter.start = "";
+        rangeFilter.end = "";
+    }
+    renderTable();
+    loadStats();
+}
+
+// ----------------------------------------------------------------------
 // API 呼叫
 // ----------------------------------------------------------------------
 
@@ -221,11 +319,21 @@ async function loadRecords() {
 }
 
 async function loadStats() {
+    // 依目前選定區間向後端取統計（後端已折算 TWD）
+    const { start, end } = getRangeStartEnd();
+    let url = `${API_BASE}/stats`;
+    const params = [];
+    if (start) params.push("start=" + encodeURIComponent(start));
+    if (end) params.push("end=" + encodeURIComponent(end));
+    if (params.length) url += "?" + params.join("&");
+
     try {
-        const res = await fetch(`${API_BASE}/stats`);
+        const res = await fetch(url);
         const stats = await res.json();
+        latestStats = stats;
         updateDashboard(stats);
-        renderChart(stats);
+        renderCategoryFilter();
+        renderChart();
         updateBudgetWarning();
     } catch (err) {
         console.error("載入統計失敗：", err);
@@ -354,12 +462,14 @@ function renderTable() {
     const tbody = document.getElementById("records-body");
     const emptyState = document.getElementById("empty-state");
 
-    let filtered = allRecords;
+    // 先依時間區間過濾，再套用關鍵字搜尋
+    let filtered = filteredRecords();
     if (keyword) {
-        filtered = allRecords.filter(r =>
+        filtered = filtered.filter(r =>
             r.category.toLowerCase().includes(keyword) ||
             r.note.toLowerCase().includes(keyword) ||
             (r.payment || "").toLowerCase().includes(keyword) ||
+            (r.currency || "TWD").toLowerCase().includes(keyword) ||
             r.date.includes(keyword)
         );
     }
@@ -371,7 +481,11 @@ function renderTable() {
     }
     emptyState.style.display = "none";
 
-    tbody.innerHTML = filtered.map(r => `
+    tbody.innerHTML = filtered.map(r => {
+        const cur = r.currency || "TWD";
+        // TWD 顯示 NT$，其他幣別以代碼為前綴
+        const prefix = cur === "TWD" ? "NT$ " : cur + " ";
+        return `
         <tr>
             <td>${r.id}</td>
             <td>${r.date}</td>
@@ -380,16 +494,18 @@ function renderTable() {
             </td>
             <td>${escapeHtml(categoryLabel(r.category))}</td>
             <td class="amount-cell ${r.type === 1 ? 'type-income' : 'type-expense'}">
-                ${r.type === 1 ? '+' : '-'}NT$ ${r.amount.toLocaleString('zh-TW', {minimumFractionDigits: 2})}
+                ${r.type === 1 ? '+' : '-'}${prefix}${r.amount.toLocaleString('zh-TW', {minimumFractionDigits: 2})}
             </td>
             <td>${escapeHtml(r.payment || "現金")}</td>
+            <td>${escapeHtml(cur)}</td>
             <td>${escapeHtml(r.note)}</td>
             <td>
                 <button class="btn btn-sm btn-edit" onclick="editRecord(${r.id})">編輯</button>
                 <button class="btn btn-sm btn-delete" onclick="deleteRecord(${r.id})">刪除</button>
             </td>
         </tr>
-    `).join("");
+    `;
+    }).join("");
 }
 
 function updateDashboard(stats) {
@@ -402,15 +518,18 @@ function updateDashboard(stats) {
     document.getElementById("record-count").textContent = stats.count;
 }
 
-function renderChart(stats) {
+function renderChart() {
+    if (!latestStats) return;
     const ctx = document.getElementById("category-chart").getContext("2d");
 
     if (chartInstance) {
         chartInstance.destroy();
     }
 
-    const cats = stats.by_category.map(c => c.category);
-    const amounts = stats.by_category.map(c => c.amount);
+    // 排除已勾選的分類，佔比只重算剩下的分類
+    const items = latestStats.by_category.filter(c => !excludedCats.has(c.category));
+    const cats = items.map(c => c.category);
+    const amounts = items.map(c => c.amount);
     const colors = cats.map(c => CATEGORY_COLORS[c] || "#6b7280");
 
     chartInstance = new Chart(ctx, {
@@ -446,6 +565,48 @@ function renderChart(stats) {
     });
 }
 
+// 分類排除 UI：列出目前有支出的分類，勾選要排除的分類
+function renderCategoryFilter() {
+    const box = document.getElementById("cat-filter");
+    const list = document.getElementById("cat-filter-list");
+    if (!latestStats || !box || !list) return;
+
+    const cats = latestStats.by_category.map(c => c.category);
+    if (cats.length === 0) {
+        box.style.display = "none";
+        return;
+    }
+    box.style.display = "block";
+
+    // 清掉已不存在的分類的排除狀態
+    excludedCats = new Set([...excludedCats].filter(c => cats.includes(c)));
+
+    // 分類組沒變就只同步勾選狀態，避免每 5 秒重繪造成閃爍／失焦
+    const key = cats.join("|");
+    if (list.dataset.key === key) {
+        list.querySelectorAll("input").forEach(cb => {
+            cb.checked = excludedCats.has(cb.dataset.cat);
+        });
+        return;
+    }
+    list.dataset.key = key;
+
+    list.innerHTML = cats.map(c => `
+        <label class="cat-chip">
+            <input type="checkbox" data-cat="${escapeHtml(c)}" ${excludedCats.has(c) ? "checked" : ""}>
+            ${categoryLabel(c)}
+        </label>
+    `).join("");
+
+    list.querySelectorAll("input").forEach(cb => {
+        cb.addEventListener("change", () => {
+            const cat = cb.dataset.cat;
+            if (cb.checked) excludedCats.add(cat); else excludedCats.delete(cat);
+            renderChart();
+        });
+    });
+}
+
 function updateBudgetWarning() {
     const budget = parseFloat(document.getElementById("budget-input").value);
     const warningEl = document.getElementById("budget-warning");
@@ -455,9 +616,10 @@ function updateBudgetWarning() {
         return;
     }
 
-    const spent = allRecords
+    // 只統計選定區間內的支出，並折算為 TWD（與儀表板口徑一致）
+    const spent = filteredRecords()
         .filter(r => r.type !== 1)
-        .reduce((sum, r) => sum + r.amount, 0);
+        .reduce((sum, r) => sum + toTwd(r.amount, r.currency), 0);
     const ratio = spent / budget;
 
     warningEl.style.display = "block";
@@ -803,8 +965,9 @@ function renderBatchPreview() {
         const typeText = rec.type === "income" ? "收入" : "支出";
         const noteText = rec.note ? "｜" + escapeHtml(rec.note) : "";
         const payText = rec.payment ? "｜" + escapeHtml(rec.payment) : "";
+        const curText = (rec.currency && rec.currency !== "TWD") ? "｜" + escapeHtml(rec.currency) : "";
         html += `<div class="ai-preview-item">
-            <span class="ai-preview-info">${rec.date}｜${typeText}｜${escapeHtml(categoryLabel(rec.category))}｜${Number(rec.amount).toFixed(2)}${payText}${noteText}</span>
+            <span class="ai-preview-info">${rec.date}｜${typeText}｜${escapeHtml(categoryLabel(rec.category))}｜${Number(rec.amount).toFixed(2)}${curText}${payText}${noteText}</span>
             <button type="button" class="ai-preview-del" data-idx="${idx}" title="刪除這筆">×</button>
         </div>`;
     });
@@ -843,6 +1006,7 @@ async function confirmBatchAdd() {
                     amount: rec.amount,
                     note: rec.note,
                     payment: rec.payment || "現金",
+                    currency: rec.currency || "TWD",
                 }),
             });
             if (resp.ok) ok++; else fail++;
@@ -981,12 +1145,14 @@ function openModal(record = null) {
         document.getElementById("form-category").value = record.category;
         document.getElementById("form-amount").value = record.amount;
         document.getElementById("form-payment").value = record.payment || "現金";
+        document.getElementById("form-currency").value = record.currency || "TWD";
         document.getElementById("form-note").value = record.note;
     } else {
         title.textContent = "新增帳目";
         // 預設日期為今天
         document.getElementById("form-date").value = new Date().toISOString().split("T")[0];
         document.getElementById("form-payment").value = "現金";
+        document.getElementById("form-currency").value = "TWD";
     }
 
     modal.style.display = "flex";
@@ -1011,6 +1177,7 @@ function handleSubmit(e) {
         category: document.getElementById("form-category").value,
         amount: parseFloat(document.getElementById("form-amount").value),
         payment: document.getElementById("form-payment").value,
+        currency: document.getElementById("form-currency").value,
         note: document.getElementById("form-note").value,
     };
 

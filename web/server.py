@@ -109,7 +109,8 @@ def verify_session_token(token):
 
 
 # ----------------------------------------------------------------------
-# CSV 讀寫（與 C 版 ledger.c 的格式一致：id,date,type,category,amount,note,payment）
+# CSV 讀寫（與 C 版 ledger.c 的格式一致：id,date,type,category,amount,note,payment,currency；
+# 舊檔別無 payment／currency 欄位時，載入分別預設「現金」「TWD」）
 # ----------------------------------------------------------------------
 
 # 合法付款方式（與 C 版 ui_pick_payment 一致）
@@ -120,6 +121,12 @@ def normalize_payment(value):
     """將任意輸入正規化為合法付款方式；無法辨識時退回「現金」。"""
     text = str(value or "").strip()
     return text if text in PAYMENT_METHODS else "現金"
+
+
+def normalize_currency(value):
+    """將任意輸入正規化為合法幣別代碼；無法辨識時退回「TWD」。"""
+    text = str(value or "").strip().upper()
+    return text if text in CURRENCY_CODES else "TWD"
 
 
 def load_records():
@@ -141,6 +148,8 @@ def load_records():
                     "note": row.get("note", ""),
                     # 舊格式列無 payment 欄位，預設「現金」
                     "payment": normalize_payment(row.get("payment", "")),
+                    # 舊格式列無 currency 欄位，預設「TWD」
+                    "currency": normalize_currency(row.get("currency", "")),
                 })
             except (KeyError, ValueError):
                 # 跳過格式錯誤的列，避免整個伺服器掛掉
@@ -154,7 +163,7 @@ def save_records(records):
     with open(CSV_PATH, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["id", "date", "type", "category", "amount",
-                         "note", "payment"])
+                         "note", "payment", "currency"])
         for r in records:
             writer.writerow([
                 r["id"],
@@ -164,6 +173,7 @@ def save_records(records):
                 f"{r['amount']:.2f}",
                 r["note"],
                 r.get("payment", "現金"),
+                normalize_currency(r.get("currency", "")),
             ])
 
 
@@ -293,13 +303,13 @@ def build_report(records, categories):
             lines.append("")
 
     lines.append("【帳目明細】")
-    lines.append("ID,日期,類型,分類,金額,備註,付款方式")
+    lines.append("ID,日期,類型,分類,金額,備註,付款方式,幣別")
     for r in sorted(records, key=lambda x: x["id"]):
         type_name = "收入" if r["type"] == 1 else "支出"
         lines.append(
             f"{r['id']},{r['date']},{type_name},{r['category']},"
             f"{r['amount']:.2f},{r['note']},"
-            f"{r.get('payment', '現金')}")
+            f"{r.get('payment', '現金')},{r.get('currency', 'TWD')}")
     lines.append("")
     return "\n".join(lines)
 
@@ -493,8 +503,9 @@ def ai_parse_record(obj):
         "category": category,
         "amount": amount,
         "note": note,
-        # AI 解析不含付款方式，預設「現金」（與 C 版一致）
+        # AI 解析不含付款方式與幣別，預設「現金」「TWD」（與 C 版一致）
         "payment": "現金",
+        "currency": "TWD",
     }, None
 
 
@@ -634,13 +645,13 @@ def ai_build_query_context(records):
     """組出 AI 問答用脈絡：財務摘要 ＋ 帳目明細（取最新 N 筆）。"""
     summary = ai_build_advice_summary(records)
     recent = sorted(records, key=lambda r: r["id"])[-AI_QUERY_MAX_RECORDS:]
-    lines = ["【帳目明細】（ID,日期,類型,分類,金額,備註,付款方式）"]
+    lines = ["【帳目明細】（ID,日期,類型,分類,金額,備註,付款方式,幣別）"]
     for r in recent:
         type_name = "收入" if r["type"] == 1 else "支出"
         lines.append(
             f"{r['id']},{r['date']},{type_name},{r['category']},"
             f"{r['amount']:.2f},{r['note']},"
-            f"{r.get('payment', '現金')}")
+            f"{r.get('payment', '現金')},{r.get('currency', 'TWD')}")
     return summary + "\n\n" + "\n".join(lines)
 
 
@@ -710,6 +721,39 @@ def currency_rates():
     result["currencies"] = [
         {"code": c, "name": CURRENCY_NAMES[c]} for c in CURRENCY_CODES]
     return result
+
+
+# 統計用匯率快取：避免每 5 秒輪詢 /api/stats 都 subprocess 呼叫 binary。
+# TTL 內直接用快取；超過 TTL 且重新整理失敗時，沿用舊值（離線快取兜底）。
+_RATES_CACHE = {"ts": 0.0, "rates": None}
+_RATES_TTL = 300  # 秒
+
+
+def stats_rates():
+    """取得供統計折算用的匯率表；回 (rates_dict 或 None, source)。"""
+    now = time.time()
+    if _RATES_CACHE["rates"] and now - _RATES_CACHE["ts"] < _RATES_TTL:
+        return _RATES_CACHE["rates"], "cache"
+
+    result = currency_rates()
+    if result.get("ok") and isinstance(result.get("rates"), dict):
+        _RATES_CACHE["ts"] = now
+        _RATES_CACHE["rates"] = result["rates"]
+        return result["rates"], result.get("source", "live")
+
+    # 重新整理失敗：退回舊快取（可能為 None）
+    return _RATES_CACHE["rates"], "stale" if _RATES_CACHE["rates"] else "none"
+
+
+def to_twd(amount, currency, rates):
+    """將某幣別金額折算為 TWD；無匯率表或不明幣別時原值返回。"""
+    if not rates or currency in (None, "", "TWD"):
+        return amount
+    rate_cur = rates.get(currency)
+    rate_twd = rates.get("TWD")
+    if not rate_cur or not rate_twd:
+        return amount
+    return amount * rate_twd / rate_cur
 
 
 def currency_convert(amount, from_code, to_code):
@@ -910,9 +954,12 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json(load_records())
             return
 
-        # API：取得統計資料（給圖表用）
+        # API：取得統計資料（給圖表用）；可帶 ?start=YYYY-MM-DD&end=YYYY-MM-DD 篩選區間
         if path == "/api/stats":
-            self._send_json(self._build_stats())
+            qs = parse_qs(parsed.query)
+            start = qs.get("start", [None])[0] or None
+            end = qs.get("end", [None])[0] or None
+            self._send_json(self._build_stats(start, end))
             return
 
         # API：月度統計（對應 C 版選項 8）
@@ -1190,6 +1237,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             "amount": float(data.get("amount", 0)),
             "note": str(data.get("note", "")),
             "payment": normalize_payment(data.get("payment", "")),
+            "currency": normalize_currency(data.get("currency", "")),
         }
         records.append(rec)
         save_records(records)
@@ -1256,6 +1304,8 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 r["note"] = str(data.get("note", r["note"]))
                 if "payment" in data:
                     r["payment"] = normalize_payment(data.get("payment"))
+                if "currency" in data:
+                    r["currency"] = normalize_currency(data.get("currency"))
                 save_records(records)
                 self._send_json({"ok": True, "record": r})
                 return
@@ -1380,20 +1430,32 @@ class LedgerHandler(BaseHTTPRequestHandler):
     # 輔助
     # ------------------------------------------------------------------
 
-    def _build_stats(self):
-        """彙整各分類支出與總收支，供前端圖表使用。"""
+    def _build_stats(self, start=None, end=None):
+        """彙整各分類支出與總收支，供前端圖表使用。
+
+        start／end（YYYY-MM-DD）可選：只統計該日期區間（含）內的帳目。
+        非 TWD 帳目以匯率表（含離線快取）折算為 TWD 後再加總。
+        """
         records = load_records()
+        if start:
+            records = [r for r in records if r["date"] >= start]
+        if end:
+            records = [r for r in records if r["date"] <= end]
+
+        rates, rates_source = stats_rates()
+
         total_income = 0.0
         total_expense = 0.0
         by_category = {}
 
         for r in records:
+            amt_twd = to_twd(r["amount"], r.get("currency", "TWD"), rates)
             if r["type"] == 1:  # 收入
-                total_income += r["amount"]
+                total_income += amt_twd
             else:  # 支出
-                total_expense += r["amount"]
+                total_expense += amt_twd
                 cat = r["category"]
-                by_category[cat] = by_category.get(cat, 0.0) + r["amount"]
+                by_category[cat] = by_category.get(cat, 0.0) + amt_twd
 
         return {
             "total_income": total_income,
@@ -1404,6 +1466,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 {"category": k, "amount": v}
                 for k, v in sorted(by_category.items(), key=lambda x: -x[1])
             ],
+            "rates_source": rates_source,
         }
 
     def _guess_type(self, path):

@@ -42,6 +42,23 @@
             </div>
         </section>
 
+        <!-- 時間區間篩選：摘要卡片與圖表只統計選定範圍（明細不受影響） -->
+        <section class="range-filter">
+            <span class="range-label">統計區間</span>
+            <select id="range-select" class="range-input">
+                <option value="all">全部</option>
+                <option value="month">本月</option>
+                <option value="week">本週</option>
+                <option value="custom">自訂…</option>
+            </select>
+            <span id="range-custom" style="display:none;">
+                <input type="date" id="range-start" class="range-input" aria-label="起始日期">
+                <span>～</span>
+                <input type="date" id="range-end" class="range-input" aria-label="結束日期">
+            </span>
+            <span class="range-hint">摘要、圖表與帳目列表都只顯示選定範圍；幣別記帳已折算為 TWD 統計。</span>
+        </section>
+
         <!-- 分頁導覽 -->
         <nav class="tabs" id="tabs">
             <button class="tab active" data-tab="overview">帳目總覽</button>
@@ -77,6 +94,7 @@
                                 <th>分類</th>
                                 <th>金額</th>
                                 <th>付款方式</th>
+                                <th>幣別</th>
                                 <th>備註</th>
                                 <th>操作</th>
                             </tr>
@@ -103,6 +121,11 @@
                 </div>
                 <div class="chart-container">
                     <canvas id="category-chart"></canvas>
+                </div>
+                <!-- 分類排除：勾選要排除的分類，佔比只重算剩下來的分類 -->
+                <div class="cat-filter" id="cat-filter" style="display:none;">
+                    <div class="cat-filter-label">排除分類（看其他分類的佔比）：</div>
+                    <div class="cat-filter-list" id="cat-filter-list"></div>
                 </div>
                 <div class="budget-warning" id="budget-warning" style="display:none;"></div>
             </section>
@@ -410,6 +433,21 @@
                         <option value="現金">現金</option>
                         <option value="銀行">銀行</option>
                         <option value="信用卡">信用卡</option>
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>幣別</label>
+                    <select id="form-currency">
+                        <option value="TWD">TWD 台幣</option>
+                        <option value="USD">USD 美元</option>
+                        <option value="JPY">JPY 日圓</option>
+                        <option value="EUR">EUR 歐元</option>
+                        <option value="CNY">CNY 人民幣</option>
+                        <option value="KRW">KRW 韓元</option>
+                        <option value="HKD">HKD 港幣</option>
+                        <option value="GBP">GBP 英鎊</option>
+                        <option value="SGD">SGD 新加坡幣</option>
+                        <option value="THB">THB 泰銖</option>
                     </select>
                 </div>
                 <div class="form-group">

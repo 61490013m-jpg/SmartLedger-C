@@ -115,6 +115,100 @@ header .subtitle {
 .card.balance .card-value { color: var(--accent); }
 .card.count .card-value { color: var(--text-primary); }
 
+/* ===== 時間區間篩選 ===== */
+.range-filter {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    background: var(--surface);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    padding: 12px 16px;
+    margin-bottom: 24px;
+    box-shadow: var(--shadow-sm);
+}
+
+.range-label {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+}
+
+.range-input {
+    font-family: inherit;
+    font-size: 0.85rem;
+    color: var(--text-primary);
+    background: var(--bg);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-sm);
+    padding: 6px 10px;
+    outline: none;
+    transition: border-color 0.15s ease;
+}
+
+.range-input:focus {
+    border-color: var(--accent);
+}
+
+#range-custom {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+
+.range-hint {
+    font-size: 0.75rem;
+    color: var(--text-tertiary);
+    margin-left: auto;
+}
+
+/* ===== 分類排除篩選 ===== */
+.cat-filter {
+    margin-top: 14px;
+    padding-top: 12px;
+    border-top: 1px solid var(--separator);
+}
+
+.cat-filter-label {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-secondary);
+    margin-bottom: 8px;
+}
+
+.cat-filter-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.cat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    color: var(--text-primary);
+    background: var(--bg);
+    border: 1px solid var(--separator);
+    border-radius: 999px;
+    padding: 4px 12px;
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cat-chip:hover {
+    border-color: var(--accent);
+}
+
+.cat-chip input {
+    accent-color: var(--accent);
+    cursor: pointer;
+}
+
 /* ===== 主要內容 ===== */
 main {
     display: grid;
@@ -380,6 +474,8 @@ tbody tr:hover {
     padding: 26px;
     width: 90%;
     max-width: 440px;
+    max-height: 88vh;
+    overflow-y: auto;
     box-shadow: 0 20px 60px rgba(0, 0, 0, 0.2);
     animation: modalIn 0.25s ease;
 }
@@ -825,6 +921,15 @@ tbody tr:hover {
 
     .dashboard {
         margin-bottom: 24px;
+    }
+
+    .range-filter {
+        padding: 10px 12px;
+    }
+
+    .range-hint {
+        margin-left: 0;
+        width: 100%;
     }
 
     .panel {
