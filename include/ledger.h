@@ -15,6 +15,7 @@ typedef struct {
     char category[32];      // 分類
     double amount;          // 金額
     char note[128];         // 備註說明
+    char payment[16];       // 付款方式：現金、銀行、信用卡（舊格式帳目預設「現金」）
 } Record;
 
 typedef struct {

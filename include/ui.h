@@ -25,6 +25,9 @@ int ui_confirm(const char *prompt, int default_yes);
 /* 分類快速選單（依傳入的分類清單編號、0 自訂）；成功回傳 0，EOF 回傳 -1 */
 int ui_pick_category(const char *const *categories, size_t count,
                      char *out, size_t size);
+/* 付款方式選單（1 現金、2 銀行、3 信用卡，亦可直接輸入名稱）；
+   空白輸入採用 def；成功回傳 0，EOF 回傳 -1 */
+int ui_pick_payment(char *out, size_t size, const char *def);
 
 /* ---- 顯示 ---- */
 void ui_print_records(const Ledger *ledger);
@@ -37,7 +40,7 @@ void ui_print_categories(const char *const *categories, size_t count);
 /* 單筆紀錄預覽（快速記帳確認用） */
 void ui_print_record_preview(const char *date, int type,
                              const char *category, double amount,
-                             const char *note);
+                             const char *note, const char *payment);
 
 /* ---- 工具：UTF-8 顯示寬度（CJK 全形字計 2 欄），供對齊與截斷 ---- */
 size_t ui_display_width(const char *s);

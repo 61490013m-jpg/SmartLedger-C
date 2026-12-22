@@ -203,6 +203,20 @@ static int manual_input_record(Record *rec, const Record *base)
         return -1;
     }
 
+    /* 付款方式：1 現金、2 銀行、3 信用卡；空白取預設（修改時為原值） */
+    {
+        char def_payment[16];
+        if (base != NULL && base->payment[0] != '\0') {
+            snprintf(def_payment, sizeof(def_payment), "%s", base->payment);
+        } else {
+            snprintf(def_payment, sizeof(def_payment), "%s", "現金");
+        }
+        if (ui_pick_payment(rec->payment, sizeof(rec->payment),
+                            def_payment) != 0) {
+            return -1;
+        }
+    }
+
     /* 金額：必須大於 0；空白取預設（修改時為原金額） */
     for (;;) {
         char line[64];
@@ -262,6 +276,8 @@ static void handle_add(Ledger *ledger)
         snprintf(rec.category, sizeof(rec.category), "%s", parsed.category);
         rec.amount = parsed.amount;
         snprintf(rec.note, sizeof(rec.note), "%s", parsed.note);
+        /* AI 解析不含付款方式，預設「現金」（可於預覽後修改帳目調整） */
+        snprintf(rec.payment, sizeof(rec.payment), "%s", "現金");
         printf("AI 解析成功，已代入以下帳目。\n");
     } else {
         if (text[0] != '\0') {
@@ -273,7 +289,7 @@ static void handle_add(Ledger *ledger)
     }
 
     ui_print_record_preview(rec.date, rec.type, rec.category,
-                            rec.amount, rec.note);
+                            rec.amount, rec.note, rec.payment);
     ok = ui_confirm("確認新增這筆帳目？", 1);
     if (ok < 0) {
         return; /* 輸入結束 */
@@ -352,7 +368,7 @@ static void handle_update(Ledger *ledger)
     }
 
     ui_print_record_preview(old->date, old->type, old->category,
-                            old->amount, old->note);
+                            old->amount, old->note, old->payment);
 
     memset(&updated, 0, sizeof(updated));
     updated.id = id;
@@ -361,7 +377,7 @@ static void handle_update(Ledger *ledger)
     }
 
     ui_print_record_preview(updated.date, updated.type, updated.category,
-                            updated.amount, updated.note);
+                            updated.amount, updated.note, updated.payment);
     ok = ui_confirm("確認套用修改？", 1);
     if (ok < 0) {
         return; /* 輸入結束 */
@@ -394,7 +410,7 @@ static void handle_delete(Ledger *ledger)
     }
 
     ui_print_record_preview(r->date, r->type, r->category,
-                            r->amount, r->note);
+                            r->amount, r->note, r->payment);
     if (ui_confirm("確定要刪除這筆帳目？", 0) != 1) {
         printf("已取消刪除。\n");
         return;
