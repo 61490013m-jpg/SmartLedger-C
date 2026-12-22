@@ -79,6 +79,11 @@ document.addEventListener("DOMContentLoaded", () => {
     // 綁定事件：AI 智能記帳（多行輸入以 Enter 換行，點按鈕解析）
     document.getElementById("btn-ai-parse").addEventListener("click", handleAiParse);
 
+    // 綁定事件：幣別換算
+    document.getElementById("currency-form").addEventListener("submit", handleCurrencyConvert);
+    document.getElementById("btn-currency-swap").addEventListener("click", swapCurrencies);
+    document.getElementById("btn-rates-refresh").addEventListener("click", () => loadRates(true));
+
     // 綁定事件：自動更新
     document.getElementById("btn-auto-refresh").addEventListener("click", toggleAutoRefresh);
     document.getElementById("btn-refresh-now").addEventListener("click", refreshAll);
@@ -132,6 +137,7 @@ function switchTab(name) {
     // 切到各分頁時重新載入資料，確保與 C 版或其他分頁的變更同步
     if (name === "monthly") loadMonthly();
     if (name === "categories") loadCategories();
+    if (name === "currency") loadRates(false);
     if (name === "split") {
         // #split/<群組id>：直接開啟該群組詳情
         const sub = location.hash.split("/")[1];
@@ -965,6 +971,115 @@ function handleSubmit(e) {
     } else {
         saveRecord(record, null);
     }
+}
+
+// ----------------------------------------------------------------------
+// 幣別換算模組（核心邏輯在 C 版 src/currency.c，後端以 subprocess 呼叫）
+// ----------------------------------------------------------------------
+
+// 與 C 版 currency.h 一致的 fallback（後端正常會直接回傳 currencies）
+const CURRENCY_FALLBACK = [
+    { code: "TWD", name: "台幣" }, { code: "USD", name: "美元" },
+    { code: "JPY", name: "日圓" }, { code: "EUR", name: "歐元" },
+    { code: "CNY", name: "人民幣" }, { code: "KRW", name: "韓元" },
+    { code: "HKD", name: "港幣" }, { code: "GBP", name: "英鎊" },
+    { code: "SGD", name: "新加坡幣" }, { code: "THB", name: "泰銖" },
+];
+
+let currencyRates = null;   // { CODE: rate }（USD 基準）
+let currencyListLoaded = false;
+
+async function loadRates(force) {
+    const status = document.getElementById("currency-status");
+    try {
+        const res = await fetch(`${API_BASE}/rates`);
+        const data = await res.json();
+        if (!data.ok) {
+            status.textContent = data.error || "無法取得匯率。";
+            return;
+        }
+        currencyRates = data.rates;
+        status.textContent = `匯率來源：${data.source === "live" ? "線上即時" : "本機快取"}`;
+
+        // 初次載入時填入下拉選單
+        if (!currencyListLoaded) {
+            const list = Array.isArray(data.currencies) ? data.currencies : CURRENCY_FALLBACK;
+            const fromSel = document.getElementById("currency-from");
+            const toSel = document.getElementById("currency-to");
+            fromSel.innerHTML = "";
+            toSel.innerHTML = "";
+            list.forEach(c => {
+                const opt1 = new Option(`${c.code}（${c.name}）`, c.code);
+                const opt2 = new Option(`${c.code}（${c.name}）`, c.code);
+                fromSel.add(opt1);
+                toSel.add(opt2);
+            });
+            fromSel.value = "TWD";
+            toSel.value = "USD";
+            currencyListLoaded = true;
+        }
+
+        // 更新匯率參考表
+        const tbody = document.getElementById("currency-rates-body");
+        tbody.innerHTML = "";
+        (data.currencies || CURRENCY_FALLBACK).forEach(c => {
+            const rate = currencyRates[c.code];
+            if (rate === undefined) return;
+            const tr = document.createElement("tr");
+            tr.innerHTML = `<td>${escapeHtml(c.code)}</td>` +
+                `<td>${escapeHtml(c.name)}</td>` +
+                `<td>${rate.toFixed(4)}</td>`;
+            tbody.appendChild(tr);
+        });
+        document.getElementById("currency-rates-table").style.display = "table";
+    } catch (err) {
+        status.textContent = "載入匯率失敗：" + err.message;
+    }
+}
+
+async function handleCurrencyConvert(e) {
+    e.preventDefault();
+    const status = document.getElementById("currency-status");
+    const resultBox = document.getElementById("currency-result");
+    const amount = parseFloat(document.getElementById("currency-amount").value);
+    const from = document.getElementById("currency-from").value;
+    const to = document.getElementById("currency-to").value;
+
+    if (!(amount > 0)) {
+        status.textContent = "請輸入大於 0 的金額。";
+        resultBox.style.display = "none";
+        return;
+    }
+
+    status.textContent = "換算中...";
+    resultBox.style.display = "none";
+    try {
+        const res = await fetch(`${API_BASE}/convert`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ amount, from, to }),
+        });
+        const data = await res.json();
+        if (!data.ok) {
+            status.textContent = data.error || "換算失敗。";
+            return;
+        }
+        status.textContent = `匯率來源：${data.source === "live" ? "線上即時" : "本機快取"}`;
+        resultBox.innerHTML =
+            `${amount.toLocaleString()} ${escapeHtml(data.from_name)}（${escapeHtml(data.from)}）` +
+            ` ＝ <span class="currency-value">${data.result.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${escapeHtml(data.to_name)}（${escapeHtml(data.to)}）</span>`;
+        resultBox.style.display = "block";
+    } catch (err) {
+        status.textContent = "換算失敗：" + err.message;
+    }
+}
+
+function swapCurrencies() {
+    const fromSel = document.getElementById("currency-from");
+    const toSel = document.getElementById("currency-to");
+    const tmp = fromSel.value;
+    fromSel.value = toSel.value;
+    toSel.value = tmp;
 }
 
 // ----------------------------------------------------------------------

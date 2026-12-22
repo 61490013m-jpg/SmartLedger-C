@@ -6,6 +6,7 @@
 #include "ledger.h"
 #include "ui.h"
 #include "ai_bridge.h"
+#include "currency.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -681,6 +682,71 @@ static void handle_categories(const Ledger *ledger)
     }
 }
 
+/* 幣別選單：顯示編號＋代碼＋繁中名稱，回傳索引；非法輸入回傳 -1。 */
+static int currency_pick(const char *prompt, int *out)
+{
+    int i;
+
+    printf("\n支援幣別：\n");
+    for (i = 0; i < CURRENCY_COUNT; i++) {
+        printf("  %2d) %-4s %s\n", i + 1,
+               CURRENCY_CODES[i], CURRENCY_NAMES[i]);
+    }
+    if (ui_read_int(prompt, out) != 0) {
+        return -1;
+    }
+    if (*out < 1 || *out > CURRENCY_COUNT) {
+        printf("無效編號，請輸入 1-%d。\n", CURRENCY_COUNT);
+        return -1;
+    }
+    *out -= 1;
+    return 0;
+}
+
+/* 選單 11：幣別換算——即時匯率（USD 基準），離線時退回本機快取。 */
+static void handle_currency(void)
+{
+    RateTable tbl;
+    double amount;
+    int from = 0, to = 0;
+    double result;
+
+    printf("\n-- 幣別換算 --\n");
+    if (currency_load(&tbl) != 0) {
+        printf("無法取得匯率（線上與本機快取皆失敗），請稍後再試。\n");
+        return;
+    }
+    printf("匯率來源：%s\n",
+           strcmp(tbl.source, "live") == 0 ? "線上即時" : "本機快取");
+    printf("（1 美元 = %s %.4f / %s %.4f）\n",
+           CURRENCY_CODES[0], tbl.rates[0],
+           CURRENCY_CODES[1], tbl.rates[1]);
+
+    if (ui_read_double("請輸入金額：", &amount) != 0) {
+        return;
+    }
+    if (amount <= 0.0) {
+        printf("金額必須為正數。\n");
+        return;
+    }
+    if (currency_pick("請選擇來源幣別：", &from) != 0) {
+        return;
+    }
+    if (currency_pick("請選擇目標幣別：", &to) != 0) {
+        return;
+    }
+
+    if (currency_convert(&tbl, amount, CURRENCY_CODES[from],
+                         CURRENCY_CODES[to], &result) != 0) {
+        printf("此幣別匯率暫不可用，請稍後再試。\n");
+        return;
+    }
+
+    printf("\n%.2f %s（%s）＝ %.2f %s（%s）\n",
+           amount, CURRENCY_NAMES[from], CURRENCY_CODES[from],
+           result, CURRENCY_NAMES[to], CURRENCY_CODES[to]);
+}
+
 /* ---------------------------------------------------------------------- */
 /* 主程式                                                                  */
 /* ---------------------------------------------------------------------- */
@@ -709,6 +775,49 @@ int main(int argc, char **argv)
     Ledger ledger;
     int running = 1;
     char csv_path[160];
+
+    /* 非互動模式（供 Web 後端以 subprocess 呼叫）：
+       ./smartledger convert <金額> <來源幣別> <目標幣別>
+       成功輸出單行 JSON，失敗輸出 {"ok":false,...} 並以非零碼結束。
+       ./smartledger rates → 輸出完整匯率表（USD 基準）。 */
+    if (argc == 5 && strcmp(argv[1], "convert") == 0) {
+        RateTable tbl;
+        double amount, result;
+
+        if (sscanf(argv[2], "%lf", &amount) != 1 || amount <= 0.0) {
+            printf("{\"ok\":false,\"error\":\"invalid_amount\"}\n");
+            return 1;
+        }
+        if (currency_load(&tbl) != 0) {
+            printf("{\"ok\":false,\"error\":\"rates_unavailable\"}\n");
+            return 1;
+        }
+        if (currency_convert(&tbl, amount, argv[3], argv[4],
+                             &result) != 0) {
+            printf("{\"ok\":false,\"error\":\"unsupported_currency\"}\n");
+            return 1;
+        }
+        printf("{\"ok\":true,\"source\":\"%s\",\"amount\":%.2f,"
+               "\"from\":\"%s\",\"to\":\"%s\",\"result\":%.2f}\n",
+               tbl.source, amount, argv[3], argv[4], result);
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "rates") == 0) {
+        RateTable tbl;
+        int i;
+
+        if (currency_load(&tbl) != 0) {
+            printf("{\"ok\":false,\"error\":\"rates_unavailable\"}\n");
+            return 1;
+        }
+        printf("{\"ok\":true,\"source\":\"%s\",\"rates\":{", tbl.source);
+        for (i = 0; i < CURRENCY_COUNT; i++) {
+            printf("%s\"%s\":%.6f", i ? "," : "",
+                   CURRENCY_CODES[i], tbl.rates[i]);
+        }
+        printf("}}\n");
+        return 0;
+    }
 
     /* 多帳本支援：./smartledger [帳本名稱] → data/<帳本名稱>.csv；
        未帶參數時使用預設的 data/records.csv。 */
@@ -788,6 +897,9 @@ int main(int argc, char **argv)
             break;
         case 10:
             handle_categories(&ledger);
+            break;
+        case 11:
+            handle_currency();
             break;
         default:
             printf("無效選項，請重新輸入。\n");

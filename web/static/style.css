@@ -1196,3 +1196,78 @@ footer {
 ::-webkit-scrollbar-thumb:hover {
     background: rgba(0, 0, 0, 0.3);
 }
+
+/* ===== 幣別換算 ===== */
+.currency-form {
+    display: flex;
+    align-items: flex-end;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.currency-field {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 140px;
+}
+
+.currency-field label {
+    font-size: 0.8rem;
+    color: var(--text-secondary);
+}
+
+.currency-field input,
+.currency-field select {
+    width: 100%;
+}
+
+.currency-swap {
+    min-width: 0;
+}
+
+.currency-result {
+    margin: 10px 0;
+    padding: 16px 20px;
+    background: var(--surface);
+    border: 1px solid var(--separator);
+    border-radius: var(--radius-md);
+    font-size: 1.15rem;
+    text-align: center;
+}
+
+.currency-result .currency-value {
+    font-weight: 600;
+    color: var(--accent);
+}
+
+.currency-table {
+    width: 100%;
+    border-collapse: collapse;
+    margin-top: 12px;
+    font-size: 0.9rem;
+}
+
+.currency-table th,
+.currency-table td {
+    text-align: left;
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--separator);
+}
+
+.currency-table th {
+    color: var(--text-secondary);
+    font-weight: 500;
+}
+
+@media (max-width: 480px) {
+    .currency-form {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .currency-swap {
+        align-self: center;
+    }
+}
