@@ -6,6 +6,7 @@
 
 # 個人測試資料與機密設定（依 README 規範不得提交）
 data/records.csv
+data/report.txt
 data/category_icons.json
 data/shared/
 data/rates_cache.json
@@ -18,6 +19,17 @@ opencode.jsonc
 
 # 系統檔案
 .DS_Store
+
+# 作業截圖／報表產生器（非專案程式碼，不提交）
+/git_graph.png
+/scripts/
+/docs/
+
+# Demo 預覽頁（僅本機展示，不提交）
+/demo_apple.html
+/demo_minecraft.html
+/demo_preview.html
+/demo_preview.sh
 
 # App 啟動器執行時產生
 .server.log
