@@ -418,6 +418,14 @@ tbody tr:hover {
     font-variant-numeric: tabular-nums;
 }
 
+/* 需求①：外幣明細的 TWD 折算參考行 */
+.amount-twd {
+    font-size: 0.78rem;
+    font-weight: 400;
+    color: var(--muted, #6b7280);
+    margin-top: 2px;
+}
+
 /* ===== 圖表 ===== */
 .chart-container {
     position: relative;

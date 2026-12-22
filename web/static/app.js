@@ -288,6 +288,7 @@ async function ensureStatsRates() {
         if (data.ok && data.rates) {
             currencyRates = data.rates;
             statsRatesLoaded = true;
+            renderTable();   // 需求①：匯率到手後重繪明細的 TWD 折算顯示
         }
     } catch (e) { /* 靜默失敗：退回不折算 */ }
 }
@@ -509,6 +510,10 @@ function renderTable() {
         const cur = r.currency || "TWD";
         // TWD 顯示 NT$，其他幣別以代碼為前綴
         const prefix = cur === "TWD" ? "NT$ " : cur + " ";
+        // 需求①：非 TWD 幣別同時顯示折算 TWD（≈ NT$ xxx）
+        const twdLine = cur !== "TWD" && currencyRates
+            ? `<div class="amount-twd">≈ NT$ ${toTwd(r.amount, cur).toLocaleString('zh-TW', {minimumFractionDigits: 2})}</div>`
+            : "";
         return `
         <tr>
             <td>${r.id}</td>
@@ -519,6 +524,7 @@ function renderTable() {
             <td>${escapeHtml(categoryLabel(r.category))}</td>
             <td class="amount-cell ${r.type === 1 ? 'type-income' : 'type-expense'}">
                 ${r.type === 1 ? '+' : '-'}${prefix}${r.amount.toLocaleString('zh-TW', {minimumFractionDigits: 2})}
+                ${twdLine}
             </td>
             <td>${escapeHtml(r.payment || "現金")}</td>
             <td>${escapeHtml(cur)}</td>
