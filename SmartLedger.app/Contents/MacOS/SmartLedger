@@ -15,7 +15,8 @@ alert() {
 }
 
 server_running() {
-    /usr/bin/curl -s --max-time 2 "$URL/" 2>/dev/null | /usr/bin/grep -q "SmartLedger"
+    # -L：未登入時 / 會 302 轉址到 /login，需跟隨轉址才看得到內文
+    /usr/bin/curl -sL --max-time 2 "$URL/" 2>/dev/null | /usr/bin/grep -q "SmartLedger"
 }
 
 stop_server() {
