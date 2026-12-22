@@ -47,6 +47,7 @@
             <button class="tab" data-tab="categories">分類管理</button>
             <button class="tab" data-tab="report">報表匯出</button>
             <button class="tab" data-tab="advice">AI 助手</button>
+            <button class="tab" data-tab="currency">幣別換算</button>
             <button class="tab" data-tab="split">分帳</button>
         </nav>
 
@@ -196,6 +197,45 @@
                 <pre class="report-preview" id="ai-query-answer" style="display:none;"></pre>
             </section>
         </div><!-- /page-advice -->
+
+        <!-- 分頁：幣別換算（即時匯率，核心邏輯在 C 版 src/currency.c） -->
+        <div class="tab-page" id="page-currency" style="display:none;">
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>幣別換算</h2>
+                    <div class="panel-actions">
+                        <button id="btn-rates-refresh" class="btn">更新匯率</button>
+                    </div>
+                </div>
+                <p class="hint">匯率來源：open.er-api.com（以美元為基準，免金鑰）。線上下載失敗時自動改用本機快取 <code>data/rates_cache.json</code>。換算邏輯由 C 版 <code>src/currency.c</code> 計算。</p>
+                <form id="currency-form" class="currency-form">
+                    <div class="currency-field">
+                        <label for="currency-amount">金額</label>
+                        <input type="number" id="currency-amount" min="0" step="0.01" placeholder="例：1000" required>
+                    </div>
+                    <div class="currency-field">
+                        <label for="currency-from">來源幣別</label>
+                        <select id="currency-from"></select>
+                    </div>
+                    <div class="currency-field currency-swap">
+                        <button type="button" class="btn" id="btn-currency-swap" title="交換幣別">⇄</button>
+                    </div>
+                    <div class="currency-field">
+                        <label for="currency-to">目標幣別</label>
+                        <select id="currency-to"></select>
+                    </div>
+                    <button type="submit" class="btn btn-primary">換算</button>
+                </form>
+                <p class="ai-status" id="currency-status"></p>
+                <div class="currency-result" id="currency-result" style="display:none;"></div>
+                <table class="currency-table" id="currency-rates-table" style="display:none;">
+                    <thead>
+                        <tr><th>幣別</th><th>名稱</th><th>每 1 美元可兌換</th></tr>
+                    </thead>
+                    <tbody id="currency-rates-body"></tbody>
+                </table>
+            </section>
+        </div><!-- /page-currency -->
 
         <!-- 分頁六：分帳（群組共同支出，與個人記帳完全獨立） -->
         <div class="tab-page" id="page-split" style="display:none;">

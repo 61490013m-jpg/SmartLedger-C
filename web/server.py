@@ -14,6 +14,7 @@ import csv
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
@@ -619,6 +620,61 @@ def handle_ai_query(post, records):
 
 
 # ----------------------------------------------------------------------
+# 幣別換算：核心邏輯在 C（src/currency.c），以 subprocess 呼叫 binary
+# ----------------------------------------------------------------------
+
+C_BINARY = os.path.join(BASE_DIR, "smartledger")
+
+# 與 C 版 include/currency.h 一致（順序即索引）
+CURRENCY_CODES = ["TWD", "USD", "JPY", "EUR", "CNY",
+                  "KRW", "HKD", "GBP", "SGD", "THB"]
+CURRENCY_NAMES = {"TWD": "台幣", "USD": "美元", "JPY": "日圓", "EUR": "歐元",
+                  "CNY": "人民幣", "KRW": "韓元", "HKD": "港幣",
+                  "GBP": "英鎊", "SGD": "新加坡幣", "THB": "泰銖"}
+
+
+def _run_c_binary(args, timeout=10):
+    """執行 C binary 非互動模式並解析其單行 JSON 輸出。
+
+    binary 不存在、執行逾時或輸出無法解析時回傳 None（不拋例外）。
+    """
+    try:
+        proc = subprocess.run([C_BINARY] + args, capture_output=True,
+                              text=True, timeout=timeout, cwd=BASE_DIR)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    try:
+        return json.loads(proc.stdout.strip())
+    except (json.JSONDecodeError, ValueError):
+        return None
+
+
+def currency_rates():
+    """取得完整匯率表（USD 基準）；失敗回 {"ok": False, ...}。"""
+    result = _run_c_binary(["rates"])
+    if result is None or not result.get("ok"):
+        return {"ok": False, "error": "無法取得匯率，請稍後再試。"}
+    result["currencies"] = [
+        {"code": c, "name": CURRENCY_NAMES[c]} for c in CURRENCY_CODES]
+    return result
+
+
+def currency_convert(amount, from_code, to_code):
+    """換算金額：呼叫 C binary convert 模式；失敗回 {"ok": False, ...}。"""
+    result = _run_c_binary(["convert", f"{amount}", from_code, to_code])
+    if result is None or not result.get("ok"):
+        err = "換算失敗，請稍後再試。"
+        if result is not None and result.get("error") == "unsupported_currency":
+            err = "不支援的幣別。"
+        elif result is not None and result.get("error") == "invalid_amount":
+            err = "金額格式不正確。"
+        return {"ok": False, "error": err}
+    result["from_name"] = CURRENCY_NAMES.get(from_code, from_code)
+    result["to_name"] = CURRENCY_NAMES.get(to_code, to_code)
+    return result
+
+
+# ----------------------------------------------------------------------
 # HTTP 請求處理
 # ----------------------------------------------------------------------
 
@@ -687,6 +743,11 @@ class LedgerHandler(BaseHTTPRequestHandler):
         # API：分類清單（與 C 版 categories.txt 互通）
         if path == "/api/categories":
             self._send_json(load_categories())
+            return
+
+        # API：幣別匯率表（C binary rates 模式，含離線快取 fallback）
+        if path == "/api/rates":
+            self._send_json(currency_rates())
             return
 
         # API：分類圖示（預設＋自訂合併，僅含仍存在的分類）
@@ -804,6 +865,28 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
             self._send_json(handle_ai_query(data, load_records()))
+            return
+
+        # API：幣別換算（C binary convert 模式）
+        if parsed.path == "/api/convert":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            try:
+                amount = float(data.get("amount", 0))
+            except (TypeError, ValueError):
+                self._send_json({"ok": False, "error": "金額格式不正確。"}, 400)
+                return
+            if amount <= 0:
+                self._send_json({"ok": False, "error": "金額必須為正數。"}, 400)
+                return
+            from_code = str(data.get("from", "")).upper()
+            to_code = str(data.get("to", "")).upper()
+            if from_code not in CURRENCY_CODES or to_code not in CURRENCY_CODES:
+                self._send_json({"ok": False, "error": "不支援的幣別。"}, 400)
+                return
+            self._send_json(currency_convert(amount, from_code, to_code))
             return
 
         # ===== 分帳 API =====

@@ -8,6 +8,7 @@
 data/records.csv
 data/category_icons.json
 data/shared/
+data/rates_cache.json
 include/config.h
 web/ai_config.json
 opencode.jsonc

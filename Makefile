@@ -3,7 +3,7 @@ CFLAGS  := -Wall -Wextra -std=c11 -Iinclude
 LDFLAGS :=
 LDLIBS  := -lcurl
 TARGET  := smartledger
-SRCS    := src/main.c src/ledger.c src/ai_bridge.c src/ui.c src/cJSON.c
+SRCS    := src/main.c src/ledger.c src/ai_bridge.c src/ui.c src/cJSON.c src/currency.c
 OBJS    := $(SRCS:.c=.o)
 
 .PHONY: all clean test
