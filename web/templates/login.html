@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>登入 — SmartLedger-C</title>
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="container join-container">
+        <header class="join-header">
+            <h1>SmartLedger-C</h1>
+            <p class="subtitle">智慧記帳本・Web 版</p>
+        </header>
+
+        <!-- 登入表單 -->
+        <section class="panel join-panel">
+            <div class="panel-header">
+                <h2>登入</h2>
+            </div>
+            <p class="hint">請使用測試帳號登入，帳目與分帳群組將綁定你的帳號。</p>
+            <form id="login-form">
+                <div class="form-group">
+                    <label for="login-username">帳號</label>
+                    <input type="text" id="login-username" maxlength="32"
+                           autocomplete="username" required>
+                </div>
+                <div class="form-group">
+                    <label for="login-password">密碼</label>
+                    <input type="password" id="login-password" maxlength="64"
+                           autocomplete="current-password" required>
+                </div>
+                <p class="ai-status" id="login-status"></p>
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-primary btn-block">登入</button>
+                </div>
+            </form>
+
+            <div class="login-demo">
+                <p class="hint">測試帳號（密碼皆為 1234）：</p>
+                <div class="member-chips">
+                    <span class="chip">alice</span>
+                    <span class="chip">bob</span>
+                    <span class="chip">carol</span>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <script>
+    const formEl = document.getElementById("login-form");
+    const statusEl = document.getElementById("login-status");
+    const usernameEl = document.getElementById("login-username");
+    const passwordEl = document.getElementById("login-password");
+
+    // 登入後導向：伺服器未登入轉址時會帶 ?next=<原路徑>（例：/join/<token>）
+    function nextTarget() {
+        const next = new URLSearchParams(location.search).get("next") || "/";
+        // 只允許站內路徑，避免開放轉址（open redirect）
+        return next.startsWith("/") && !next.startsWith("//") ? next : "/";
+    }
+
+    formEl.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const username = usernameEl.value.trim();
+        const password = passwordEl.value;
+        if (!username || !password) return;
+        statusEl.textContent = "登入中...";
+        statusEl.className = "ai-status";
+        try {
+            const res = await fetch("/api/login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ username, password }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) throw new Error(data.error || "登入失敗");
+            location.href = nextTarget();
+        } catch (err) {
+            statusEl.textContent = err.message;
+            statusEl.className = "ai-status ai-error";
+        }
+    });
+
+    usernameEl.focus();
+    </script>
+</body>
+</html>

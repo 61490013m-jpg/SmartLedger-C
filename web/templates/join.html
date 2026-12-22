@@ -21,9 +21,9 @@
             <p class="hint" id="join-hint">正在確認分享連結...</p>
             <form id="join-form" style="display:none;">
                 <div class="form-group">
-                    <label>你的暱稱</label>
-                    <input type="text" id="join-name" maxlength="32"
-                           placeholder="例：小華" required>
+                    <label>加入帳號</label>
+                    <input type="text" id="join-name" readonly>
+                    <p class="hint" style="margin-top:6px;">成員名稱取自你的登入帳號，無法修改。</p>
                 </div>
                 <div class="member-chips" id="join-members"></div>
                 <div class="form-actions">
@@ -63,7 +63,9 @@
             if (!res.ok) throw new Error(data.error || "無法載入群組");
 
             titleEl.textContent = "加入「" + data.name + "」";
-            hintEl.textContent = "目前成員 " + data.members.length + " 人，填入暱稱即可加入並一起分帳。";
+            hintEl.textContent = "目前成員 " + data.members.length +
+                " 人，以登入帳號「" + data.account_name + "」加入並一起分帳。";
+            document.getElementById("join-name").value = data.account_name;
             membersEl.innerHTML = data.members.map(m =>
                 `<span class="chip">${esc(m.name)}</span>`).join("");
             formEl.style.display = "block";
@@ -75,13 +77,12 @@
 
     formEl.addEventListener("submit", async (e) => {
         e.preventDefault();
-        const name = document.getElementById("join-name").value.trim();
-        if (!name) return;
         try {
+            // 成員名稱由伺服器以登入帳號為準，body 僅佔位
             const res = await fetch("/api/join/" + encodeURIComponent(token), {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name }),
+                body: JSON.stringify({}),
             });
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || "加入失敗");

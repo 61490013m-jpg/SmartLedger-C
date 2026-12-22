@@ -10,17 +10,22 @@ SmartLedger-C Web 前端伺服器。
     然後瀏覽器打開 http://localhost:8080
 """
 
+import base64
 import csv
+import hashlib
+import hmac
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from datetime import date
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlparse, parse_qs, quote
 
 import split_store  # 分帳（群組共同支出）資料模組，與個人記帳完全獨立
 
@@ -53,6 +58,54 @@ DEFAULT_CATEGORY_ICONS = {
 AI_CONFIG_JSON = os.path.join(WEB_DIR, "ai_config.json")
 C_CONFIG_H = os.path.join(BASE_DIR, "include", "config.h")
 AI_TIMEOUT_DEFAULT = 60  # 推理模型需較長等待，與 C 版 config.h 的 60L 一致
+
+# ----------------------------------------------------------------------
+# 測試帳號與登入 session
+#
+# 輕量級示範帳號：硬編碼於此，密碼僅供課堂／展示使用，不具真實安全性。
+# Session 為 HMAC-SHA256 簽章的 token（寫入 HttpOnly cookie），
+# 密鑰於伺服器啟動時隨機產生，重啟後所有舊 session 自動失效。
+# ----------------------------------------------------------------------
+
+DEMO_USERS = {
+    "alice": {"password": "1234", "name": "Alice"},
+    "bob":   {"password": "1234", "name": "Bob"},
+    "carol": {"password": "1234", "name": "Carol"},
+}
+
+SESSION_SECRET = secrets.token_hex(16)
+SESSION_MAX_AGE = 7 * 24 * 3600   # 7 天
+
+
+def make_session_token(username):
+    """產生帶時效的 HMAC 簽章 session token。"""
+    ts = str(int(time.time()))
+    payload = f"{username}.{ts}"
+    sig = hmac.new(SESSION_SECRET.encode("utf-8"),
+                   payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{payload}.{sig}".encode("utf-8")).decode("ascii")
+
+
+def verify_session_token(token):
+    """驗證 session token：合法回傳 username，否則回傳 None。"""
+    try:
+        raw = base64.urlsafe_b64decode(str(token).encode("ascii")).decode("utf-8")
+        username, ts, sig = raw.rsplit(".", 2)
+    except (ValueError, UnicodeDecodeError, TypeError):
+        return None
+    if username not in DEMO_USERS:
+        return None
+    payload = f"{username}.{ts}"
+    expected = hmac.new(SESSION_SECRET.encode("utf-8"),
+                        payload.encode("utf-8"), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(sig, expected):
+        return None
+    try:
+        if time.time() - int(ts) > SESSION_MAX_AGE:
+            return None   # 逾期失效
+    except ValueError:
+        return None
+    return username
 
 
 # ----------------------------------------------------------------------
@@ -733,10 +786,12 @@ def wheel_save_options(options):
 
 class LedgerHandler(BaseHTTPRequestHandler):
 
-    def _send_json(self, data, status=200):
+    def _send_json(self, data, status=200, extra_headers=None):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
+        for key, value in (extra_headers or {}).items():
+            self.send_header(key, value)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.end_headers()
@@ -766,6 +821,61 @@ class LedgerHandler(BaseHTTPRequestHandler):
         except (json.JSONDecodeError, UnicodeDecodeError):
             return None
 
+    # ----- 登入 session -----
+
+    def _session_username(self):
+        """從 Cookie 解析 session，合法回傳 username，否則 None。"""
+        for part in self.headers.get("Cookie", "").split(";"):
+            part = part.strip()
+            if part.startswith("session="):
+                return verify_session_token(part[len("session="):])
+        return None
+
+    def _require_session(self):
+        """Gate Check：已登入回傳 username；未登入回 401（API）或導向登入頁。"""
+        username = self._session_username()
+        if username:
+            return username
+        if self.path.startswith("/api/"):
+            self._send_json({"ok": False, "error": "尚未登入，請先登入。"}, 401)
+        else:
+            self.send_response(302)
+            self.send_header("Location", "/login?next=" + quote(self.path))
+            self.end_headers()
+        return None
+
+    def _handle_login(self):
+        data = self._read_body()
+        if data is None:
+            self._send_json({"ok": False, "error": "JSON 格式錯誤。"}, 400)
+            return
+        username = str(data.get("username", "")).strip().lower()
+        password = str(data.get("password", ""))
+        user = DEMO_USERS.get(username)
+        if not user or not hmac.compare_digest(user["password"], password):
+            self._send_json({"ok": False, "error": "帳號或密碼錯誤。"}, 401)
+            return
+        token = make_session_token(username)
+        self._send_json(
+            {"ok": True, "user": {"username": username, "name": user["name"]}},
+            extra_headers={"Set-Cookie":
+                           f"session={token}; Path=/; HttpOnly; SameSite=Lax; "
+                           f"Max-Age={SESSION_MAX_AGE}"})
+
+    def _handle_logout(self):
+        self._send_json({"ok": True},
+                        extra_headers={"Set-Cookie":
+                                       "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"})
+
+    def _handle_me(self):
+        username = self._session_username()
+        if not username:
+            self._send_json({"ok": False, "error": "尚未登入。"}, 401)
+            return
+        self._send_json({"ok": True,
+                         "user": {"username": username,
+                                  "name": DEMO_USERS[username]["name"]}})
+
     def do_OPTIONS(self):
         # CORS preflight
         self.send_response(204)
@@ -777,6 +887,23 @@ class LedgerHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+
+        # 登入 Gate：除登入頁與靜態資源外，所有路由都需要有效 session
+        if path != "/login" and not path.startswith("/static/"):
+            if not self._require_session():
+                return
+
+        # 登入頁
+        if path == "/login":
+            self._send_file(
+                os.path.join(WEB_DIR, "templates", "login.html"),
+                "text/html; charset=utf-8")
+            return
+
+        # API：目前登入使用者（前端啟動時檢查）
+        if path == "/api/me":
+            self._handle_me()
+            return
 
         # API：取得所有帳目
         if path == "/api/records":
@@ -863,9 +990,12 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 return
             members = [m for m in split_store.load_members()
                        if m["group_id"] == group["group_id"]]
+            # 加入時以登入帳號名稱為成員名（不再手動填暱稱）
+            username = self._session_username()
             self._send_json({
                 "group_id": group["group_id"],
                 "name": group["name"],
+                "account_name": DEMO_USERS[username]["name"] if username else "",
                 "members": [{"member_id": m["member_id"], "name": m["name"]}
                             for m in members],
             })
@@ -903,6 +1033,19 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed = urlparse(self.path)
+
+        # 登入 Gate：除登入 API 外，所有 POST 路由都需要有效 session
+        if parsed.path != "/api/login":
+            if not self._require_session():
+                return
+
+        if parsed.path == "/api/login":
+            self._handle_login()
+            return
+
+        if parsed.path == "/api/logout":
+            self._handle_logout()
+            return
 
         if parsed.path == "/api/categories":
             self._handle_categories_post()
@@ -988,8 +1131,10 @@ class LedgerHandler(BaseHTTPRequestHandler):
             if data is None:
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
+            # 建立者名稱直接取登入帳號，確保成員身分與帳號綁定
+            username = self._session_username()
             result, err = split_store.create_group(
-                data.get("name", ""), data.get("owner_name", ""))
+                data.get("name", ""), DEMO_USERS[username]["name"])
             if err:
                 self._send_json({"error": err}, 400)
                 return
@@ -1001,11 +1146,11 @@ class LedgerHandler(BaseHTTPRequestHandler):
             if split_store.find_group_by_token(token) is None:
                 self._send_json({"error": "Share link is invalid"}, 404)
                 return
-            data = self._read_body()
-            if data is None:
-                self._send_json({"error": "Invalid JSON"}, 400)
-                return
-            result, err = split_store.join_by_token(token, data.get("name", ""))
+            self._read_body()   # body 可為空，成員名稱改以登入帳號為準
+            # 加入者名稱直接取登入帳號（同名的重複加入會自動沿用既有成員）
+            username = self._session_username()
+            result, err = split_store.join_by_token(
+                token, DEMO_USERS[username]["name"])
             if err:
                 self._send_json({"error": err}, 400)
                 return
@@ -1052,6 +1197,10 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
     def do_PUT(self):
         parsed = urlparse(self.path)
+
+        # 登入 Gate：PUT 皆為修改操作，必須已登入
+        if not self._require_session():
+            return
 
         # 修改分類圖示：body {"name": "旅行", "icon": "✈️"}；icon 空字串＝移除自訂圖示
         if parsed.path == "/api/category_icons":
@@ -1115,6 +1264,10 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
     def do_DELETE(self):
         parsed = urlparse(self.path)
+
+        # 登入 Gate：DELETE 皆為刪除操作，必須已登入
+        if not self._require_session():
+            return
 
         if parsed.path == "/api/categories":
             self._handle_categories_delete()

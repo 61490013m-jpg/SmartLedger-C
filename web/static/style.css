@@ -596,6 +596,17 @@ tbody tr:hover {
     font-size: 0.85rem;
 }
 
+/* 登入使用者徽章（頁首） */
+.user-chip {
+    display: inline-block;
+    background: rgba(0, 113, 227, 0.10);
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 0.85rem;
+    border-radius: 999px;
+    padding: 4px 12px;
+}
+
 /* ===== 分頁（區段控制區段樣式） ===== */
 .tabs {
     display: flex;
@@ -1169,6 +1180,19 @@ footer {
 
 .join-result .btn {
     margin-top: 4px;
+}
+
+/* ===== 登入頁（/login） ===== */
+
+.login-demo {
+    margin-top: 20px;
+    padding-top: 16px;
+    border-top: 1px solid var(--separator, rgba(0, 0, 0, 0.08));
+    text-align: center;
+}
+
+.login-demo .chip {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
 /* 分帳 RWD：小時單欄 */

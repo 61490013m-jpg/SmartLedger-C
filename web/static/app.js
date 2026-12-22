@@ -35,12 +35,17 @@ let categoryIcons = {};     // 分類名 → emoji（後端已合併預設與自
 let selectedNewIcon = "";   // 新增分類表單目前選中的圖示
 let chartInstance = null;
 let autoRefreshTimer = null;
+let currentUser = null;     // 登入使用者 { username, name }
 
 // ----------------------------------------------------------------------
 // 初始化
 // ----------------------------------------------------------------------
 
-document.addEventListener("DOMContentLoaded", () => {
+document.addEventListener("DOMContentLoaded", async () => {
+    // 登入狀態檢查（伺服器已過濾未登入請求，這裡處理 session 過期與使用者顯示）
+    const authed = await checkAuth();
+    if (!authed) return;   // 已導向登入頁，中止初始化
+
     refreshAll();
 
     // 綁定事件：帳目
@@ -93,6 +98,9 @@ document.addEventListener("DOMContentLoaded", () => {
     document.getElementById("btn-auto-refresh").addEventListener("click", toggleAutoRefresh);
     document.getElementById("btn-refresh-now").addEventListener("click", refreshAll);
 
+    // 綁定事件：登出
+    document.getElementById("btn-logout").addEventListener("click", handleLogout);
+
     // 綁定事件：分帳（群組、支出 Modal）
     document.getElementById("btn-create-group").addEventListener("click", openGroupModal);
     document.getElementById("btn-group-close").addEventListener("click", closeGroupModal);
@@ -127,6 +135,40 @@ document.addEventListener("DOMContentLoaded", () => {
         }
     }
 });
+
+// ----------------------------------------------------------------------
+// 登入狀態
+// ----------------------------------------------------------------------
+
+// 檢查 session：合法回傳 true 並顯示使用者；否則導向登入頁回傳 false
+async function checkAuth() {
+    try {
+        const res = await fetch(`${API_BASE}/me`);
+        if (res.status === 401) {
+            location.href = "/login?next=" + encodeURIComponent(location.pathname);
+            return false;
+        }
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "未登入");
+        currentUser = data.user;
+        document.getElementById("user-chip").textContent =
+            "👤 " + currentUser.name + "（" + currentUser.username + "）";
+        return true;
+    } catch (err) {
+        console.error("登入狀態檢查失敗：", err);
+        location.href = "/login?next=" + encodeURIComponent(location.pathname);
+        return false;
+    }
+}
+
+async function handleLogout() {
+    try {
+        await fetch(`${API_BASE}/logout`, { method: "POST" });
+    } catch (err) {
+        console.error("登出請求失敗：", err);
+    }
+    location.href = "/login";
+}
 
 // ----------------------------------------------------------------------
 // 分頁切換
@@ -1363,6 +1405,9 @@ function showGroupList() {
 
 function openGroupModal() {
     document.getElementById("group-form").reset();
+    // 建立者名稱綁定登入帳號（input 為唯讀，直接顯示）
+    document.getElementById("group-owner-name").value =
+        currentUser ? currentUser.name : "";
     document.getElementById("group-modal").style.display = "flex";
     document.getElementById("group-name").focus();
 }
