@@ -35,7 +35,7 @@ C 核心與 Web 前端**共用同一份 `data/records.csv`**，兩邊記的帳�
 - 離線安全機制：連線逾時即提示並退回手動輸入，**不會崩潰**
 
 ### Web 前端（Python 3 內建伺服器，零第三方套件）
-- Apple 淺色極簡風格、手機版/respondive 版面
+- Apple 淺色極簡風格、手機版響應式版面
 - 測試帳號登入（Alice／Bob／Carol），各帳號資料獨立
 - 帳目**照片**：拍照或上傳（單張上限 5MB），與帳目綁定
 - **分帳群組**：建立群組、邀請連結、群組共同支出與成員管理
@@ -227,6 +227,7 @@ CSV 格式與 Excel 相容（UTF-8），可直接用試算表軟體開啟。
 
 | 文件 | 內容 |
 |---|---|
+| [PRODUCT_SPEC.md](PRODUCT_SPEC.md) | **產品規格書**：產品定位、目標用戶、功能規格、非功能需求與版本路線圖 |
 | [USER_GUIDE.md](USER_GUIDE.md) | **使用者操作說明**：Web 版、App、終端機版的完整使用教學與 FAQ |
 | [AGENTS.md](AGENTS.md) | 專案技術規格與 AI Agent 協作規範（Git 紅線、Commit／PR 格式） |
 | [TEAM.md](TEAM.md) | 團隊分工說明 |
