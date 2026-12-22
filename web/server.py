@@ -35,6 +35,16 @@ DATA_DIR = os.path.join(BASE_DIR, "data")
 CSV_PATH = os.path.join(DATA_DIR, "records.csv")
 WEB_DIR = os.path.join(BASE_DIR, "web")
 
+# 需求⑥：帳目照片存於 data/photos/（已 gitignore），CSV 的 photo 欄僅記檔名
+PHOTO_DIR = os.path.join(DATA_DIR, "photos")
+MAX_PHOTO_BYTES = 5 * 1024 * 1024  # 單張上限 5MB
+# 允許的圖片 MIME → 副檔名（C 版 photo 欄限 63 字元，檔名須短）
+PHOTO_MIME_EXT = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
+
 PORT = 8080
 
 # 與 C 版 ui.c 的分類選單一致
@@ -154,6 +164,8 @@ def load_records():
                     "payment": normalize_payment(row.get("payment", "")),
                     # 舊格式列無 currency 欄位，預設「TWD」
                     "currency": normalize_currency(row.get("currency", "")),
+                    # 舊格式列無 photo 欄位，預設空字串（無照片）
+                    "photo": (row.get("photo") or "").strip(),
                 })
             except (KeyError, ValueError):
                 # 跳過格式錯誤的列，避免整個伺服器掛掉
@@ -167,7 +179,7 @@ def save_records(records):
     with open(CSV_PATH, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["id", "date", "type", "category", "amount",
-                         "note", "payment", "currency"])
+                         "note", "payment", "currency", "photo"])
         for r in records:
             writer.writerow([
                 r["id"],
@@ -178,6 +190,7 @@ def save_records(records):
                 r["note"],
                 r.get("payment", "現金"),
                 normalize_currency(r.get("currency", "")),
+                r.get("photo", ""),
             ])
 
 
@@ -186,6 +199,65 @@ def next_id(records):
     if not records:
         return 1
     return max(r["id"] for r in records) + 1
+
+
+# ----------------------------------------------------------------------
+# 需求⑥：帳目照片（資料 URI → data/photos/<檔名>，CSV 只記檔名）
+# ----------------------------------------------------------------------
+
+def save_photo(record_id, photo_data, old_photo=""):
+    """儲存一張照片，回傳 (檔名, 錯誤訊息)。
+
+    photo_data 為前端 <input type="file"> / 拍照轉出的 data URI
+    （data:image/jpeg;base64,...）。只接受 jpeg/png/webp，上限 5MB。
+    成功時回傳 (新檔名, None)；失敗時回傳 (None, 錯誤訊息)。
+    """
+    if not photo_data:
+        return None, "缺少照片資料"
+
+    # 解析 data URI：data:<mime>;base64,<payload>
+    m = re.match(r"^data:([a-zA-Z0-9+/=-]+);base64,(.+)$",
+                 str(photo_data).strip(), re.DOTALL)
+    if not m:
+        return None, "照片格式錯誤（須為 data URI）"
+    mime = m.group(1).lower()
+    if mime not in PHOTO_MIME_EXT:
+        return None, "僅支持 JPEG／PNG／WebP 圖片"
+
+    try:
+        raw = base64.b64decode(m.group(2), validate=True)
+    except (ValueError, TypeError):
+        return None, "照片base64解碼失敗"
+    if not raw:
+        return None, "照片內容是空的"
+    if len(raw) > MAX_PHOTO_BYTES:
+        return None, "照片超過 5MB 上限"
+
+    # 檔名：record_<id>_<亂數8>.<ext>（短，符合 C 版 photo[64] 限制）
+    ext = PHOTO_MIME_EXT[mime]
+    filename = f"record_{int(record_id)}_{secrets.token_hex(4)}.{ext}"
+    os.makedirs(PHOTO_DIR, exist_ok=True)
+    try:
+        with open(os.path.join(PHOTO_DIR, filename), "wb") as f:
+            f.write(raw)
+    except OSError as e:
+        return None, f"照片寫入失敗：{e}"
+
+    # 取代照片時順手清掉舊檔
+    if old_photo and old_photo != filename:
+        delete_photo(old_photo)
+    return filename, None
+
+
+def delete_photo(filename):
+    """刪除照片檔（檔名先行安全檢查，避免路徑穿越）。"""
+    if not filename or not re.match(r"^[A-Za-z0-9_.-]+$", filename):
+        return
+    path = os.path.join(PHOTO_DIR, filename)
+    try:
+        os.remove(path)
+    except OSError:
+        pass  # 檔案不存在或已刪除，不影響主流程
 
 
 def load_categories():
@@ -1178,6 +1250,22 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 "text/html; charset=utf-8")
             return
 
+        # 需求⑥：帳目照片派送（在登入 Gate 之後＝需登入；
+        # 同源 <img> 請求會自動附 cookie，前端無感）
+        if path.startswith("/photos/"):
+            filename = path[len("/photos/"):]
+            # 檔名安全檢查：僅英數字與 _.-，且不含路徑穿越
+            if not re.match(r"^[A-Za-z0-9_.-]+$", filename) or ".." in filename:
+                self.send_error(400, "Invalid filename")
+                return
+            ctype = {
+                ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                ".png": "image/png", ".webp": "image/webp",
+            }.get(os.path.splitext(filename)[1].lower(),
+                  "application/octet-stream")
+            self._send_file(os.path.join(PHOTO_DIR, filename), ctype)
+            return
+
         # API：目前登入使用者（前端啟動時檢查）
         if path == "/api/me":
             self._handle_me()
@@ -1492,7 +1580,17 @@ class LedgerHandler(BaseHTTPRequestHandler):
             "note": str(data.get("note", "")),
             "payment": normalize_payment(data.get("payment", "")),
             "currency": normalize_currency(data.get("currency", "")),
+            "photo": "",
         }
+
+        # 需求⑥：帳目可附一張照片（前端送 data URI）
+        if data.get("photo_data"):
+            filename, err = save_photo(rec["id"], data["photo_data"])
+            if err:
+                self._send_json({"error": err}, 400)
+                return
+            rec["photo"] = filename
+
         records.append(rec)
         save_records(records)
         self._send_json({"ok": True, "record": rec}, 201)
@@ -1582,6 +1680,18 @@ class LedgerHandler(BaseHTTPRequestHandler):
                     r["payment"] = normalize_payment(data.get("payment"))
                 if "currency" in data:
                     r["currency"] = normalize_currency(data.get("currency"))
+                # 需求⑥：照片更新——送新照片＝取代（舊檔自動清除）；
+                # photo 明確為空字串＝移除照片
+                if data.get("photo_data"):
+                    filename, err = save_photo(
+                        target_id, data["photo_data"], r.get("photo", ""))
+                    if err:
+                        self._send_json({"error": err}, 400)
+                        return
+                    r["photo"] = filename
+                elif data.get("photo") == "":
+                    delete_photo(r.get("photo", ""))
+                    r["photo"] = ""
                 save_records(records)
                 self._send_json({"ok": True, "record": r})
                 return
@@ -1645,11 +1755,15 @@ class LedgerHandler(BaseHTTPRequestHandler):
             return
 
         records = load_records()
-        new_records = [r for r in records if r["id"] != target_id]
-        if len(new_records) == len(records):
+        target = next((r for r in records if r["id"] == target_id), None)
+        if target is None:
             self._send_json({"error": "Record not found"}, 404)
             return
 
+        # 需求⑥：帳目刪除時一併清掉附上的照片檔
+        delete_photo(target.get("photo", ""))
+
+        new_records = [r for r in records if r["id"] != target_id]
         save_records(new_records)
         self._send_json({"ok": True})
 

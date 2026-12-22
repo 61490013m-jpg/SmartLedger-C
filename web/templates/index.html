@@ -96,6 +96,7 @@
                                 <th>付款方式</th>
                                 <th>幣別</th>
                                 <th>備註</th>
+                                <th>照片</th>
                                 <th>操作</th>
                             </tr>
                         </thead>
@@ -465,6 +466,19 @@
                 <div class="form-group">
                     <label>備註（選填）</label>
                     <input type="text" id="form-note" maxlength="128">
+                </div>
+                <div class="form-group">
+                    <label>照片（選填，每筆帳目限一張，上限 5MB）</label>
+                    <div class="photo-row">
+                        <button type="button" class="btn btn-sm" id="btn-photo-camera">📷 拍照</button>
+                        <button type="button" class="btn btn-sm" id="btn-photo-upload">🖼️ 上傳</button>
+                        <input type="file" id="form-photo-camera" accept="image/*" capture="environment" style="display:none;">
+                        <input type="file" id="form-photo-upload" accept="image/jpeg,image/png,image/webp" style="display:none;">
+                    </div>
+                    <div class="photo-preview" id="photo-preview" style="display:none;">
+                        <img id="photo-preview-img" alt="照片預覽">
+                        <button type="button" class="btn btn-sm btn-delete" id="btn-photo-remove">移除照片</button>
+                    </div>
                 </div>
                 <div class="form-actions">
                     <button type="button" class="btn" id="btn-cancel">取消</button>

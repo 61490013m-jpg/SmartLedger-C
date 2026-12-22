@@ -10,6 +10,7 @@ data/category_icons.json
 data/shared/
 data/rates_cache.json
 data/wheel_options.txt
+data/photos/
 include/config.h
 web/ai_config.json
 data/user_ai/

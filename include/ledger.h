@@ -17,6 +17,7 @@ typedef struct {
     char note[128];         // 備註說明
     char payment[16];       // 付款方式：現金、銀行、信用卡（舊格式帳目預設「現金」）
     char currency[8];       // 幣別代碼：TWD、USD 等（舊格式帳目預設「TWD」）
+    char photo[64];         // 照片檔名（存於 data/photos/，空字串代表無照片）
 } Record;
 
 typedef struct {
