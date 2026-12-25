@@ -42,7 +42,7 @@
 1. 帳目 CRUD：新增／修改／刪除／關鍵字查詢（`data/records.csv`，UTF-8、Excel 相容）。
 2. 向後相容：舊 CSV 無 `payment`／`currency` 欄時自動補「現金」／「TWD」。
 3. 分帳資料層：`split_store.py`（群組、成員、共同支出、邀請 token）。
-4. 登入 gate 與 session（Cookie、7 天、重啟失效）。
+4. 登入 gate 與 session（Cookie、7 天、重啟失效、登出即作廢）；自助註冊（PBKDF2 雜湊、每 IP 限速）；各帳號帳目／照片／報表完全隔離。
 5. 照片上傳／讀取（`data/photos/`，單張 ≤ 5MB，JPG／PNG／WebP）。
 6. 邊界測試：畸形輸入、非法日期、超大金額不得導致程式終止。
 
@@ -160,9 +160,10 @@ Type 僅限：`[Feature]`、`[Fix]`、`[refactor]`、`[docs]`、`[test]`
 
 ## 八、重要提醒
 
+- `data/users.json`（註冊帳號雜湊）、`data/records/`（各帳號帳目）等皆已列入 `.gitignore`，**絕對不要 commit**。
 - `web/ai_config.json` 與 `data/user_ai/` 含 API 金鑰，已列入 `.gitignore`，**絕對不要 commit**。
 - `data/` 下除 `sample.csv`、`categories.txt` 外皆為個人資料（已忽略），不要 commit。
 - 三人不要同時改同一個檔案；`web/server.py` 由 A 主導、B 僅改 AI 段落。
 - 任何 commit 前都要跑 Gate Check；未通過不要 commit 或開 PR。
 - 開完 PR 後停止寫入，等待組員人工審查與合併。
-- 部署到公開雲端前，確認示範帳號弱密碼風險已知悉（見 [PRODUCT_SPEC.md](PRODUCT_SPEC.md) §7）。
+- 部署到公開雲端前，確認註冊帳號弱密碼風險已知悉（示範帳號預設密碼 1234，正式使用應告知朋友自設強密碼；見 [PRODUCT_SPEC.md](PRODUCT_SPEC.md) §7）。

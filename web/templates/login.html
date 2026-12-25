@@ -13,8 +13,14 @@
             <p class="subtitle">智慧記帳本・Web 版</p>
         </header>
 
+        <!-- 登入／註冊切換 -->
+        <div class="tabs">
+            <button type="button" class="tab active" id="tab-login">登入</button>
+            <button type="button" class="tab" id="tab-register">註冊新帳號</button>
+        </div>
+
         <!-- 登入表單 -->
-        <section class="panel join-panel">
+        <section class="panel join-panel" id="panel-login">
             <div class="panel-header">
                 <h2>登入</h2>
             </div>
@@ -45,13 +51,53 @@
                 </div>
             </div>
         </section>
+
+        <!-- 註冊表單：帳目完全獨立，註冊者之間互不可見 -->
+        <section class="panel join-panel" id="panel-register" hidden>
+            <div class="panel-header">
+                <h2>註冊新帳號</h2>
+            </div>
+            <p class="hint">建立自己的帳本，帳目、照片與報表都與其他人獨立。
+                密碼以 PBKDF2 雜湊儲存，不會保存明文。</p>
+            <form id="register-form">
+                <div class="form-group">
+                    <label for="reg-username">帳號（3–20 字元，小寫字母／數字／_／-）</label>
+                    <input type="text" id="reg-username" maxlength="20"
+                           pattern="[a-z0-9_-]{3,20}" required
+                           autocomplete="username">
+                </div>
+                <div class="form-group">
+                    <label for="reg-name">顯示名稱（可空白，預設同帳號）</label>
+                    <input type="text" id="reg-name" maxlength="32"
+                           autocomplete="name">
+                </div>
+                <div class="form-group">
+                    <label for="reg-password">密碼（至少 6 字元）</label>
+                    <input type="password" id="reg-password" maxlength="64"
+                           minlength="6" required
+                           autocomplete="new-password">
+                </div>
+                <div class="form-group">
+                    <label for="reg-confirm">確認密碼</label>
+                    <input type="password" id="reg-confirm" maxlength="64"
+                           minlength="6" required
+                           autocomplete="new-password">
+                </div>
+                <p class="ai-status" id="register-status"></p>
+                <div class="form-actions">
+                    <button type="submit" class="btn btn-primary btn-block">
+                        註冊並登入
+                    </button>
+                </div>
+            </form>
+        </section>
     </div>
 
     <script>
-    const formEl = document.getElementById("login-form");
-    const statusEl = document.getElementById("login-status");
-    const usernameEl = document.getElementById("login-username");
-    const passwordEl = document.getElementById("login-password");
+    const tabLogin = document.getElementById("tab-login");
+    const tabRegister = document.getElementById("tab-register");
+    const panelLogin = document.getElementById("panel-login");
+    const panelRegister = document.getElementById("panel-register");
 
     // 登入後導向：伺服器未登入轉址時會帶 ?next=<原路徑>（例：/join/<token>）
     function nextTarget() {
@@ -59,6 +105,22 @@
         // 只允許站內路徑，避免開放轉址（open redirect）
         return next.startsWith("/") && !next.startsWith("//") ? next : "/";
     }
+
+    function switchTab(which) {
+        const isLogin = which === "login";
+        tabLogin.classList.toggle("active", isLogin);
+        tabRegister.classList.toggle("active", !isLogin);
+        panelLogin.hidden = !isLogin;
+        panelRegister.hidden = isLogin;
+    }
+    tabLogin.addEventListener("click", () => switchTab("login"));
+    tabRegister.addEventListener("click", () => switchTab("register"));
+
+    // ----- 登入 -----
+    const formEl = document.getElementById("login-form");
+    const statusEl = document.getElementById("login-status");
+    const usernameEl = document.getElementById("login-username");
+    const passwordEl = document.getElementById("login-password");
 
     formEl.addEventListener("submit", async (e) => {
         e.preventDefault();
@@ -82,6 +144,49 @@
         }
     });
 
+    // ----- 註冊（成功即登入，直接導向主頁面） -----
+    const regForm = document.getElementById("register-form");
+    const regStatus = document.getElementById("register-status");
+    const regUsername = document.getElementById("reg-username");
+    const regName = document.getElementById("reg-name");
+    const regPassword = document.getElementById("reg-password");
+    const regConfirm = document.getElementById("reg-confirm");
+
+    regForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const username = regUsername.value.trim().toLowerCase();
+        const password = regPassword.value;
+        if (password !== regConfirm.value) {
+            regStatus.textContent = "兩次輸入的密碼不一致。";
+            regStatus.className = "ai-status ai-error";
+            return;
+        }
+        regStatus.textContent = "註冊中...";
+        regStatus.className = "ai-status";
+        try {
+            const res = await fetch("/api/register", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    username,
+                    password,
+                    confirm: regConfirm.value,
+                    name: regName.value.trim(),
+                }),
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) throw new Error(data.error || "註冊失敗");
+            location.href = nextTarget();
+        } catch (err) {
+            regStatus.textContent = err.message;
+            regStatus.className = "ai-status ai-error";
+        }
+    });
+
+    // 若從 ?register=1 進入（例如登入頁的註冊連結），直接切到註冊頁
+    if (new URLSearchParams(location.search).get("register") === "1") {
+        switchTab("register");
+    }
     usernameEl.focus();
     </script>
 </body>

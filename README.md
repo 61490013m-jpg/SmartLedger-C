@@ -44,7 +44,7 @@
 ### Web 前端（PWA）
 - Apple 淺色極簡風格、手機版響應式版面
 - **PWA 支援**：manifest + service worker，可安裝到主畫面、離線快取 app shell
-- 測試帳號登入（Alice／Bob／Carol），各帳號資料獨立
+- 測試帳號登入（Alice／Bob／Carol）或**自行註冊新帳號**，各帳號資料完全獨立
 - **分帳群組**：建立群組、邀請連結、群組共同支出與成員管理
 - **即時幣別換算**：即時匯率 API，帳目顯示外幣折算 TWD，統計區間篩選（含快取）
 - **決策轉盤**：可自訂選項的隨機決策工具
@@ -72,7 +72,8 @@
                            │
 ┌──────────────────────────▼──────────────────────────┐
 │              資料層（data/，本機儲存）                │
-│  records.csv  categories.txt  photos/  shared/      │
+│  users.json  records/<user>.csv  categories.txt     │
+│  photos/  shared/  report/<user>.txt                │
 └─────────────────────────────────────────────────────┘
                            │
 ┌──────────────────────────▼──────────────────────────┐
@@ -100,10 +101,13 @@ SmartLedger-C/
 ├── TEAM.md                 # 團隊分工與協作說明
 ├── .gitignore              # 忽略資料檔、AI 金鑰與執行產物
 ├── data/                   # 所有資料檔（帳目、分類、照片、分帳…）
-│   ├── records.csv         # 主要帳目資料
+│   ├── users.json          # 註冊帳號（PBKDF2 雜湊密碼；已 gitignore）
+│   ├── records.csv         # 舊共用帳目（僅作移轉來源，唯讀）
+│   ├── records/            # 各帳號獨立帳目 <username>.csv（已 gitignore）
 │   ├── sample.csv          # 範例帳目（供測試與初始化）
 │   ├── categories.txt      # 自訂分類（一行一個）
-│   ├── photos/             # 帳目照片（已 gitignore）
+│   ├── photos/             # 帳目照片（含各帳號子目錄；已 gitignore）
+│   ├── report/             # 各帳號報表 <username>.txt（已 gitignore）
 │   └── shared/             # 分帳群組資料（已 gitignore）
 ├── web/                    # 後端 + 前端
 │   ├── server.py           # 本地伺服器（Python 3，無第三方相依）
@@ -135,7 +139,9 @@ python3 web/server.py
 # 瀏覽器開啟 http://localhost:8080
 ```
 
-使用測試帳號登入：**`alice`／`bob`／`carol`**，密碼均為 **`1234`**。
+使用測試帳號登入：**`alice`／`bob`／`carol`**，密碼均為 **`1234`**；
+或在登入頁切換「註冊」分頁**自建帳號**（帳號 3–20 字元小寫英數／`-`／`_`，密碼至少 6 字元）。
+每個帳號的帳目、照片、報表彼此獨立，互相看不到。
 
 > 本系統所有資料都存放在**自己電腦**的 `data/` 資料夾中，不會上傳到任何雲端。
 
@@ -190,12 +196,15 @@ cp web/ai_config.example.json web/ai_config.json
 
 | 檔案 | 說明 | 進版控 |
 |---|---|---|
-| `data/records.csv` | 主要帳目（id、日期、收支、分類、金額、備註、付款方式、幣別、照片） | 否（個人） |
+| `data/users.json` | 註冊帳號清單（username、顯示名、PBKDF2-SHA256 密碼雜湊＋隨機 salt） | 否 |
+| `data/records.csv` | 舊共用帳目（首次使用時延遲移轉到各帳號獨立檔，原檔不再改動） | 否（個人） |
+| `data/records/<username>.csv` | 各帳號獨立帳目（id、日期、收支、分類、金額、備註、付款方式、幣別、照片） | 否 |
 | `data/sample.csv` | 範例帳目，供初始化與測試參考 | 是 |
 | `data/categories.txt` | 自訂分類，一行一個 | 是 |
 | `data/category_icons.json` | 分類圖示 | 否 |
-| `data/report.txt` | 匯出的文字報表 | 否 |
-| `data/photos/` | 帳目照片 | 否 |
+| `data/report.txt` | 匯出的文字報表（舊共用路徑） | 否 |
+| `data/report/<username>.txt` | 各帳號獨立報表 | 否 |
+| `data/photos/` | 帳目照片（註冊帳號存於 `photos/<username>/`） | 否 |
 | `data/shared/` | 分帳群組（groups／members／expenses） | 否 |
 | `data/user_ai/` | 各帳號自備 AI 設定（含金鑰） | 否 |
 | `data/wheel_options.txt` | 決策轉盤選項 | 否 |

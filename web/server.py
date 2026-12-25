@@ -19,6 +19,7 @@ import os
 import random
 import re
 import secrets
+import shutil
 import sys
 import time
 import urllib.error
@@ -30,9 +31,11 @@ from urllib.parse import urlparse, parse_qs, quote
 import split_store  # 分帳（群組共同支出）資料模組，與個人記帳完全獨立
 
 # 路徑設定：web/server.py 的上層是專案根目錄
+# DATA_DIR／PORT 可用環境變數覆寫（部署到雲端時指向可持久化的磁碟區，
+# 例：Hugging Face Spaces 的 /data）。
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(BASE_DIR, "data")
-CSV_PATH = os.path.join(DATA_DIR, "records.csv")
+DATA_DIR = os.environ.get("SMARTLEDGER_DATA_DIR") or os.path.join(BASE_DIR, "data")
+CSV_PATH = os.path.join(DATA_DIR, "records.csv")   # 舊共用帳目檔（僅作移轉來源）
 WEB_DIR = os.path.join(BASE_DIR, "web")
 
 # 需求⑥：帳目照片存於 data/photos/（已 gitignore），CSV 的 photo 欄僅記檔名
@@ -45,7 +48,7 @@ PHOTO_MIME_EXT = {
     "image/webp": "webp",
 }
 
-PORT = 8080
+PORT = int(os.environ.get("PORT", "8080"))
 
 # 與 C 版 ui.c 的分類選單一致
 DEFAULT_CATEGORIES = ["飲食", "交通", "娛樂", "居住", "醫療", "購物", "薪資", "其他"]
@@ -72,6 +75,15 @@ AI_TIMEOUT_DEFAULT = 60  # 推理模型需較長等待
 # data/user_ai/<username>.json（已 gitignore，金鑰不會進版本庫）。
 USER_AI_DIR = os.path.join(DATA_DIR, "user_ai")
 
+# 自助註冊使用者存於 data/users.json（已 gitignore；密碼以 PBKDF2 雜湊，
+# 不存明文）。內建示範帳號（DEMO_USERS）不在其中，永遠存在。
+USERS_PATH = os.path.join(DATA_DIR, "users.json")
+PBKDF2_ITERATIONS = 120_000
+
+# 每位使用者獨立帳目：data/records/<username>.csv（已 gitignore）。
+# 舊共用檔 data/records.csv 僅作為首次使用時的移轉來源（複製、不改動）。
+RECORDS_DIR = os.path.join(DATA_DIR, "records")
+
 # ----------------------------------------------------------------------
 # 測試帳號與登入 session
 #
@@ -89,11 +101,27 @@ DEMO_USERS = {
 SESSION_SECRET = secrets.token_hex(16)
 SESSION_MAX_AGE = 7 * 24 * 3600   # 7 天
 
+# 註冊限速：同一 IP 於時間窗口內最多 REGISTER_MAX_ATTEMPTS 次嘗試，
+# 避免惡意批量建立帳號（記憶體計數器，重啟即清零）。
+REGISTER_MAX_ATTEMPTS = 20
+REGISTER_WINDOW_SECONDS = 3600
+_register_attempts = {}   # ip -> [attempt_count, window_start_ts]
+
+# 登出作廢清單：無狀態 HMAC token 本身無法撤回，登出時將 token 加入此集合，
+# verify_session_token 拒絕已作廢者（記憶體制，重啟即清零——重啟本來就會
+# 換掉 SESSION_SECRET 使所有 token 失效，行為一致）。
+_REVOKED_TOKENS = set()
+
 
 def make_session_token(username):
-    """產生帶時效的 HMAC 簽章 session token。"""
+    """產生帶時效的 HMAC 簽章 session token。
+
+    payload 含隨機 nonce，確保同一使用者同秒多次登入產生不同 token，
+    不會誤中登出作廢清單（_REVOKED_TOKENS）。
+    """
     ts = str(int(time.time()))
-    payload = f"{username}.{ts}"
+    nonce = secrets.token_hex(4)
+    payload = f"{username}.{ts}.{nonce}"
     sig = hmac.new(SESSION_SECRET.encode("utf-8"),
                    payload.encode("utf-8"), hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode(f"{payload}.{sig}".encode("utf-8")).decode("ascii")
@@ -103,12 +131,12 @@ def verify_session_token(token):
     """驗證 session token：合法回傳 username，否則回傳 None。"""
     try:
         raw = base64.urlsafe_b64decode(str(token).encode("ascii")).decode("utf-8")
-        username, ts, sig = raw.rsplit(".", 2)
+        username, ts, nonce, sig = raw.rsplit(".", 3)
     except (ValueError, UnicodeDecodeError, TypeError):
         return None
-    if username not in DEMO_USERS:
+    if find_user(username) is None:
         return None
-    payload = f"{username}.{ts}"
+    payload = f"{username}.{ts}.{nonce}"
     expected = hmac.new(SESSION_SECRET.encode("utf-8"),
                         payload.encode("utf-8"), hashlib.sha256).hexdigest()
     if not hmac.compare_digest(sig, expected):
@@ -118,6 +146,74 @@ def verify_session_token(token):
             return None   # 逾期失效
     except ValueError:
         return None
+    if token in _REVOKED_TOKENS:
+        return None       # 已登出作廢
+    return username
+
+
+# ----------------------------------------------------------------------
+# 使用者帳號：內建示範帳號（DEMO_USERS）＋自助註冊（data/users.json）
+#
+# 註冊密碼以 PBKDF2-SHA256（隨機 salt）雜湊儲存，不存明文。
+# 帳目依帳號獨立（data/records/<username>.csv），註冊者之間互不可見。
+# ----------------------------------------------------------------------
+
+def _safe_username(username):
+    """帳號安全字元化（僅保留 a-z0-9_-，供檔名使用）。"""
+    return re.sub(r"[^a-z0-9_-]", "", str(username or "").lower())
+
+
+def load_users():
+    """讀取自助註冊使用者表；檔案不存在或損毀時回傳空字典。"""
+    try:
+        with open(USERS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_users(users):
+    """將註冊使用者表寫回 users.json。"""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    with open(USERS_PATH, "w", encoding="utf-8") as f:
+        json.dump(users, f, ensure_ascii=False, indent=2)
+
+
+def hash_password(password, salt_hex):
+    """PBKDF2-SHA256 雜湊密碼。"""
+    return hashlib.pbkdf2_hmac(
+        "sha256", str(password).encode("utf-8"),
+        bytes.fromhex(salt_hex), PBKDF2_ITERATIONS).hex()
+
+
+def find_user(username):
+    """查詢帳號：內建示範帳號優先，其次自助註冊使用者。
+
+    回傳 {"password", "name"}（示範）或 {"salt", "hash", "name"}（註冊），
+    找不到回傳 None。
+    """
+    username = _safe_username(username)
+    if username in DEMO_USERS:
+        return DEMO_USERS[username]
+    return load_users().get(username)
+
+
+def verify_password(user, password):
+    """驗證密碼：註冊帳號走 PBKDF2，示範帳號比對明文（僅供課堂展示）。"""
+    if not user:
+        return False
+    if "hash" in user and "salt" in user:
+        return hmac.compare_digest(
+            user["hash"], hash_password(password, user["salt"]))
+    return hmac.compare_digest(str(user.get("password", "")), str(password))
+
+
+def display_name(username):
+    """取得帳號顯示名稱（示範或註冊帳號皆可）；找不到時回傳帳號本身。"""
+    user = find_user(username)
+    if user:
+        return user.get("name", username)
     return username
 
 
@@ -142,13 +238,33 @@ def normalize_currency(value):
     return text if text in CURRENCY_CODES else "TWD"
 
 
-def load_records():
-    """讀取 records.csv，回傳帳目列表。檔案不存在時回傳空列表。"""
-    records = []
-    if not os.path.exists(CSV_PATH):
-        return records
+def records_path(username):
+    """每使用者獨立帳目檔路徑：data/records/<username>.csv。"""
+    return os.path.join(RECORDS_DIR, _safe_username(username) + ".csv")
 
-    with open(CSV_PATH, "r", encoding="utf-8", newline="") as f:
+
+def load_records(username=None):
+    """讀取帳目，回傳帳目列表；檔案不存在時回傳空列表。
+
+    給定 username 時讀取該使用者的獨立帳目（data/records/<username>.csv）；
+    檔案不存在時自舊共用檔 data/records.csv 延遲移轉（只複製、不改動原檔），
+    讓既有帳目無縫轉移到獨立模式。省略 username 時讀舊共用檔
+    （相容既有呼叫）。
+    """
+    records = []
+    path = records_path(username) if username else CSV_PATH
+    if not os.path.exists(path):
+        if username and os.path.exists(CSV_PATH):
+            # 延遲移轉：把舊共用帳目複製到該使用者的獨立檔
+            try:
+                os.makedirs(RECORDS_DIR, exist_ok=True)
+                shutil.copyfile(CSV_PATH, path)
+            except OSError:
+                return records
+        else:
+            return records
+
+    with open(path, "r", encoding="utf-8", newline="") as f:
         reader = csv.DictReader(f)
         for row in reader:
             try:
@@ -172,10 +288,11 @@ def load_records():
     return records
 
 
-def save_records(records):
-    """將帳目列表寫回 records.csv。"""
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(CSV_PATH, "w", encoding="utf-8", newline="") as f:
+def save_records(records, username=None):
+    """將帳目列表寫回該使用者的帳目檔（省略 username 時寫舊共用檔）。"""
+    path = records_path(username) if username else CSV_PATH
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["id", "date", "type", "category", "amount",
                          "note", "payment", "currency", "photo"])
@@ -204,7 +321,15 @@ def next_id(records):
 # 需求⑥：帳目照片（資料 URI → data/photos/<檔名>，CSV 只記檔名）
 # ----------------------------------------------------------------------
 
-def save_photo(record_id, photo_data, old_photo=""):
+def photo_dir(username=None):
+    """照片存放目錄：有帳號時用個人子目錄（data/photos/<username>/），
+    避免不同使用者的照片互相可見；省略時用共用目錄（相容舊檔）。"""
+    if username:
+        return os.path.join(PHOTO_DIR, _safe_username(username))
+    return PHOTO_DIR
+
+
+def save_photo(record_id, photo_data, old_photo="", username=None):
     """儲存一張照片，回傳 (檔名, 錯誤訊息)。
 
     photo_data 為前端 <input type="file"> / 拍照轉出的 data URI
@@ -235,28 +360,36 @@ def save_photo(record_id, photo_data, old_photo=""):
     # 檔名：record_<id>_<亂數8>.<ext>（短，符合 C 版 photo[64] 限制）
     ext = PHOTO_MIME_EXT[mime]
     filename = f"record_{int(record_id)}_{secrets.token_hex(4)}.{ext}"
-    os.makedirs(PHOTO_DIR, exist_ok=True)
+    target_dir = photo_dir(username)
+    os.makedirs(target_dir, exist_ok=True)
     try:
-        with open(os.path.join(PHOTO_DIR, filename), "wb") as f:
+        with open(os.path.join(target_dir, filename), "wb") as f:
             f.write(raw)
     except OSError as e:
         return None, f"照片寫入失敗：{e}"
 
     # 取代照片時順手清掉舊檔
     if old_photo and old_photo != filename:
-        delete_photo(old_photo)
+        delete_photo(old_photo, username)
     return filename, None
 
 
-def delete_photo(filename):
-    """刪除照片檔（檔名先行安全檢查，避免路徑穿越）。"""
+def delete_photo(filename, username=None):
+    """刪除照片檔（檔名先行安全檢查，避免路徑穿越）。
+
+    先找個人目錄，再找共用目錄（相容移轉前的舊照片）。"""
     if not filename or not re.match(r"^[A-Za-z0-9_.-]+$", filename):
         return
-    path = os.path.join(PHOTO_DIR, filename)
-    try:
-        os.remove(path)
-    except OSError:
-        pass  # 檔案不存在或已刪除，不影響主流程
+    candidates = []
+    if username:
+        candidates.append(os.path.join(photo_dir(username), filename))
+    candidates.append(os.path.join(PHOTO_DIR, filename))
+    for path in candidates:
+        try:
+            os.remove(path)
+            return
+        except OSError:
+            continue   # 檔案不存在或已刪除，不影響主流程
 
 
 def load_categories():
@@ -798,7 +931,7 @@ def handle_split_ai_parse(post, username):
     # 身分驗證：操作者必須是該組成員（名稱與登入帳號綁定）
     members = [m for m in split_store.load_members()
                if m["group_id"] == group_id]
-    my_name = DEMO_USERS[username]["name"]
+    my_name = display_name(username)
     if not any(m["name"] == my_name for m in members):
         return {"ok": False, "error": "無權限：請先以成員身分加入群組。"}
 
@@ -1340,8 +1473,8 @@ class LedgerHandler(BaseHTTPRequestHandler):
             return
         username = str(data.get("username", "")).strip().lower()
         password = str(data.get("password", ""))
-        user = DEMO_USERS.get(username)
-        if not user or not hmac.compare_digest(user["password"], password):
+        user = find_user(username)
+        if not user or not verify_password(user, password):
             self._send_json({"ok": False, "error": "帳號或密碼錯誤。"}, 401)
             return
         token = make_session_token(username)
@@ -1351,7 +1484,85 @@ class LedgerHandler(BaseHTTPRequestHandler):
                            f"session={token}; Path=/; HttpOnly; SameSite=Lax; "
                            f"Max-Age={SESSION_MAX_AGE}"})
 
+    def _client_ip(self):
+        """客戶端 IP（註冊限速用）：優先取 X-Forwarded-For（反向代理後方），
+        否則取直接連線位址。"""
+        xff = self.headers.get("X-Forwarded-For", "")
+        if xff:
+            return xff.split(",")[0].strip()
+        return self.client_address[0] if self.client_address else "unknown"
+
+    def _handle_register(self):
+        """自助註冊：建立帳號（PBKDF2 雜湊密碼）並直接登入。
+
+        帳目與照片自 data/records/<username>.csv 起完全獨立，
+        註冊者之間互不可見。
+        """
+        data = self._read_body()
+        if data is None:
+            self._send_json({"ok": False, "error": "JSON 格式錯誤。"}, 400)
+            return
+
+        # 限速檢查：同 IP 短時間大量嘗試直接拒絕
+        ip = self._client_ip()
+        now = time.time()
+        entry = _register_attempts.get(ip)
+        if entry is None or now - entry[1] >= REGISTER_WINDOW_SECONDS:
+            entry = [0, now]
+            _register_attempts[ip] = entry
+        if entry[0] >= REGISTER_MAX_ATTEMPTS:
+            self._send_json(
+                {"ok": False, "error": "註冊嘗試次數過多，請稍後再試。"}, 429)
+            return
+        entry[0] += 1
+
+        username = str(data.get("username", "")).strip().lower()
+        password = str(data.get("password", ""))
+        confirm = str(data.get("confirm", ""))
+        name = str(data.get("name", "")).strip() or username
+
+        if not re.fullmatch(r"[a-z0-9_-]{3,20}", username):
+            self._send_json(
+                {"ok": False, "error":
+                    "帳號須為 3–20 字元，僅限小寫字母、數字、連字號或底線。"},
+                400)
+            return
+        if len(password) < 6:
+            self._send_json({"ok": False, "error": "密碼至少須 6 字元。"}, 400)
+            return
+        if password != confirm:
+            self._send_json({"ok": False, "error": "兩次輸入的密碼不一致。"}, 400)
+            return
+        if username in DEMO_USERS or find_user(username):
+            self._send_json({"ok": False, "error": "此帳號已被使用。"}, 409)
+            return
+
+        users = load_users()
+        salt = secrets.token_hex(16)
+        users[username] = {"salt": salt,
+                           "hash": hash_password(password, salt),
+                           "name": name}
+        try:
+            save_users(users)
+        except OSError as e:
+            self._send_json({"ok": False, "error": f"註冊失敗：{e}"}, 500)
+            return
+
+        # 註冊成功即登入（同登入 API 的 session cookie）
+        token = make_session_token(username)
+        self._send_json(
+            {"ok": True, "user": {"username": username, "name": name}},
+            status=201,
+            extra_headers={"Set-Cookie":
+                           f"session={token}; Path=/; HttpOnly; SameSite=Lax; "
+                           f"Max-Age={SESSION_MAX_AGE}"})
+
     def _handle_logout(self):
+        for part in self.headers.get("Cookie", "").split(";"):
+            part = part.strip()
+            if part.startswith("session="):
+                _REVOKED_TOKENS.add(part[len("session="):])
+                break
         self._send_json({"ok": True},
                         extra_headers={"Set-Cookie":
                                        "session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"})
@@ -1361,9 +1572,10 @@ class LedgerHandler(BaseHTTPRequestHandler):
         if not username:
             self._send_json({"ok": False, "error": "尚未登入。"}, 401)
             return
+        user = find_user(username) or {}
         self._send_json({"ok": True,
                          "user": {"username": username,
-                                  "name": DEMO_USERS[username]["name"]}})
+                                  "name": user.get("name", username)}})
 
     # ----- 需求⑤：自備 AI 設定 API -----
 
@@ -1481,7 +1693,17 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 ".png": "image/png", ".webp": "image/webp",
             }.get(os.path.splitext(filename)[1].lower(),
                   "application/octet-stream")
-            self._send_file(os.path.join(PHOTO_DIR, filename), ctype)
+            # 先找登入使用者的個人目錄，再回退共用目錄（相容移轉前舊照片）
+            candidates = []
+            session_user = self._session_username()
+            if session_user:
+                candidates.append(os.path.join(photo_dir(session_user), filename))
+            candidates.append(os.path.join(PHOTO_DIR, filename))
+            for p in candidates:
+                if os.path.exists(p):
+                    self._send_file(p, ctype)
+                    return
+            self.send_error(404, "Not found")
             return
 
         # API：目前登入使用者（前端啟動時檢查）
@@ -1494,9 +1716,9 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._handle_ai_settings_get()
             return
 
-        # API：取得所有帳目
+        # API：取得所有帳目（僅限登入者自己的帳目）
         if path == "/api/records":
-            self._send_json(load_records())
+            self._send_json(load_records(self._session_username()))
             return
 
         # API：取得統計資料（給圖表用）；可帶 ?start=YYYY-MM-DD&end=YYYY-MM-DD 篩選區間
@@ -1509,7 +1731,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
         # API：月度統計（對應 C 版選項 8）
         if path == "/api/monthly":
-            self._send_json(monthly_stats(load_records()))
+            self._send_json(monthly_stats(load_records(self._session_username())))
             return
 
         # API：分類清單（與 C 版 categories.txt 互通）
@@ -1537,28 +1759,30 @@ class LedgerHandler(BaseHTTPRequestHandler):
                              "icons": merged_category_icons(load_categories())})
             return
 
-        # API：報表匯出（對應 C 版選項 9，寫入 data/report.txt）
+        # API：報表匯出（對應 C 版選項 9，寫入 data/report/<username>.txt）
         if path == "/api/report":
-            records = load_records()
+            username = self._session_username()
+            records = load_records(username)
             text = build_report(records, load_categories())
             try:
-                os.makedirs(DATA_DIR, exist_ok=True)
-                with open(os.path.join(DATA_DIR, "report.txt"), "w",
-                          encoding="utf-8") as f:
+                report_path = os.path.join(
+                    DATA_DIR, "report", _safe_username(username) + ".txt")
+                os.makedirs(os.path.dirname(report_path), exist_ok=True)
+                with open(report_path, "w", encoding="utf-8") as f:
                     f.write(text)
             except OSError as e:
                 self._send_json({"error": f"Write failed: {e}"}, 500)
                 return
-            self._send_json({"ok": True, "path": "data/report.txt",
-                            "report": text})
+            self._send_json({"ok": True,
+                             "path": f"data/report/{_safe_username(username)}.txt",
+                             "report": text})
             return
 
         # ===== 分帳 API（資料存於 data/shared/，與個人記帳無關） =====
         if path == "/api/groups":
             # 需求③：只回傳目前登入帳號「有成員身分」的群組
             username = self._session_username()
-            member_name = (DEMO_USERS[username]["name"]
-                           if username else None)
+            member_name = display_name(username) if username else None
             self._send_json(split_store.list_groups(member_name))
             return
 
@@ -1591,7 +1815,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json({
                 "group_id": group["group_id"],
                 "name": group["name"],
-                "account_name": DEMO_USERS[username]["name"] if username else "",
+                "account_name": display_name(username) if username else "",
                 "members": [{"member_id": m["member_id"], "name": m["name"]}
                             for m in members],
             })
@@ -1642,13 +1866,17 @@ class LedgerHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         parsed = urlparse(self.path)
 
-        # 登入 Gate：除登入 API 外，所有 POST 路由都需要有效 session
-        if parsed.path != "/api/login":
+        # 登入 Gate：除登入／註冊 API 外，所有 POST 路由都需要有效 session
+        if parsed.path not in ("/api/login", "/api/register"):
             if not self._require_session():
                 return
 
         if parsed.path == "/api/login":
             self._handle_login()
+            return
+
+        if parsed.path == "/api/register":
+            self._handle_register()
             return
 
         if parsed.path == "/api/logout":
@@ -1678,7 +1906,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/ai-advice":
             # 不需要請求<body>：直接使用目前帳目資料產生分析
-            self._send_json(handle_ai_advice(load_records(),
+            self._send_json(handle_ai_advice(load_records(self._session_username()),
                                              self._session_username()))
             return
 
@@ -1687,7 +1915,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             if data is None:
                 self._send_json({"error": "Invalid JSON"}, 400)
                 return
-            self._send_json(handle_ai_query(data, load_records(),
+            self._send_json(handle_ai_query(data, load_records(self._session_username()),
                                             self._session_username()))
             return
 
@@ -1753,7 +1981,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             # 建立者名稱直接取登入帳號，確保成員身分與帳號綁定
             username = self._session_username()
             result, err = split_store.create_group(
-                data.get("name", ""), DEMO_USERS[username]["name"])
+                data.get("name", ""), display_name(username))
             if err:
                 self._send_json({"error": err}, 400)
                 return
@@ -1769,7 +1997,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             # 加入者名稱直接取登入帳號（同名的重複加入會自動沿用既有成員）
             username = self._session_username()
             result, err = split_store.join_by_token(
-                token, DEMO_USERS[username]["name"])
+                token, display_name(username))
             if err:
                 self._send_json({"error": err}, 400)
                 return
@@ -1814,7 +2042,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Invalid JSON"}, 400)
             return
 
-        records = load_records()
+        records = load_records(self._session_username())
         rec = {
             "id": next_id(records),
             "date": str(data.get("date", "")),
@@ -1829,14 +2057,15 @@ class LedgerHandler(BaseHTTPRequestHandler):
 
         # 需求⑥：帳目可附一張照片（前端送 data URI）
         if data.get("photo_data"):
-            filename, err = save_photo(rec["id"], data["photo_data"])
+            filename, err = save_photo(rec["id"], data["photo_data"],
+                                       username=self._session_username())
             if err:
                 self._send_json({"error": err}, 400)
                 return
             rec["photo"] = filename
 
         records.append(rec)
-        save_records(records)
+        save_records(records, self._session_username())
         self._send_json({"ok": True, "record": rec}, 201)
 
     def do_PUT(self):
@@ -1912,7 +2141,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json({"error": "Invalid JSON"}, 400)
             return
 
-        records = load_records()
+        records = load_records(self._session_username())
         for r in records:
             if r["id"] == target_id:
                 r["date"] = str(data.get("date", r["date"]))
@@ -1928,15 +2157,16 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 # photo 明確為空字串＝移除照片
                 if data.get("photo_data"):
                     filename, err = save_photo(
-                        target_id, data["photo_data"], r.get("photo", ""))
+                        target_id, data["photo_data"], r.get("photo", ""),
+                        username=self._session_username())
                     if err:
                         self._send_json({"error": err}, 400)
                         return
                     r["photo"] = filename
                 elif data.get("photo") == "":
-                    delete_photo(r.get("photo", ""))
+                    delete_photo(r.get("photo", ""), self._session_username())
                     r["photo"] = ""
-                save_records(records)
+                save_records(records, self._session_username())
                 self._send_json({"ok": True, "record": r})
                 return
 
@@ -1998,17 +2228,17 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self.send_error(400, "Invalid id")
             return
 
-        records = load_records()
+        records = load_records(self._session_username())
         target = next((r for r in records if r["id"] == target_id), None)
         if target is None:
             self._send_json({"error": "Record not found"}, 404)
             return
 
         # 需求⑥：帳目刪除時一併清掉附上的照片檔
-        delete_photo(target.get("photo", ""))
+        delete_photo(target.get("photo", ""), self._session_username())
 
         new_records = [r for r in records if r["id"] != target_id]
-        save_records(new_records)
+        save_records(new_records, self._session_username())
         self._send_json({"ok": True})
 
     # ------------------------------------------------------------------
@@ -2088,7 +2318,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
         start／end（YYYY-MM-DD）可選：只統計該日期區間（含）內的帳目。
         非 TWD 帳目以匯率表（含離線快取）折算為 TWD 後再加總。
         """
-        records = load_records()
+        records = load_records(self._session_username())
         if start:
             records = [r for r in records if r["date"] >= start]
         if end:

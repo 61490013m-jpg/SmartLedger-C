@@ -30,8 +30,11 @@ SmartLedger-C/
 ├── data/                   # 所有資料檔（已部分 gitignore）
 │   ├── sample.csv          # 範例帳目（供測試與初始化）
 │   ├── categories.txt      # 自訂分類（進版控）
-│   ├── records.csv         # 個人帳目（不提交）
+│   ├── users.json          # 註冊帳號（PBKDF2 雜湊；不提交）
+│   ├── records.csv         # 舊共用帳目（僅作移轉來源，唯讀；不提交）
+│   ├── records/            # 各帳號獨立帳目 <username>.csv（不提交）
 │   ├── photos/             # 帳目照片（不提交）
+│   ├── report/             # 各帳號報表（不提交）
 │   └── shared/             # 分帳群組資料（不提交）
 ├── web/
 │   ├── server.py           # HTTP 伺服器：頁面路由、JSON API、Cookie session、
@@ -50,7 +53,8 @@ SmartLedger-C/
 ```
 
 ### 3. 核心資料格式
-帳目以 CSV 儲存（`data/records.csv`，UTF-8、相容 Excel）：
+帳目以 CSV 儲存於**各帳號獨立檔**（`data/records/<username>.csv`，UTF-8、相容 Excel）；
+舊共用檔 `data/records.csv` 僅作首次移轉來源（程式只複製、不改動原檔）：
 
 ```text
 id,日期(YYYY-MM-DD),收支(支出/收入),分類,金額,備註,付款方式,幣別,照片
@@ -64,6 +68,10 @@ id,日期(YYYY-MM-DD),收支(支出/收入),分類,金額,備註,付款方式,�
   - 僅使用 Python 3 標準函式庫（`http.server`、`json`、`csv`、`urllib` 等），**禁止引入第三方套件**。
   - 帳目 CRUD、查詢、排序、統計、CSV 讀寫、照片上傳（單張上限 5MB）。
   - Cookie-session 登入；`SESSION_SECRET` 隨機產於啟動時（重啟即登出，屬預期行為）。
+  - 自助註冊：PBKDF2-SHA256 雜湊密碼（120k iterations、每帳號隨機 salt，存 `data/users.json`）；
+    每 IP 註冊限速 20 次/小時；示範帳號 alice／bob／carol 維持硬 Coding。
+  - 登出會將目前 token 加入 `_REVOKED_TOKENS`（記憶體）立即作廢；
+    token payload 含隨機 nonce，避免同秒再登入誤中作廢清單。
   - 登入守衛須排除 `/manifest.webmanifest` 與 `/sw.js`，確保 SW scope 覆蓋整個 origin。
   - AI 設定優先序：`data/user_ai/<username>.json` > 環境變數 > `web/ai_config.json`。
 - **模組 B（AI 串接 — `web/server.py` 內 AI 端點）**：
@@ -80,7 +88,8 @@ id,日期(YYYY-MM-DD),收支(支出/收入),分類,金額,備註,付款方式,�
   - Standalone 模式以 `env(safe-area-inset-*)` 預留瀏海／home indicator 邊距。
 
 ### 5. 安全性紅線
-- **嚴禁提交**：`data/records.csv`、`data/photos/`、`data/shared/`、`data/user_ai/`、
+- **嚴禁提交**：`data/users.json`、`data/records.csv`、`data/records/`、`data/photos/`、
+  `data/shared/`、`data/report/`、`data/user_ai/`、
   `web/ai_config.json` 等含個人資料或 API 金鑰的檔案（皆已列入 `.gitignore`）。
 - 測試寫入 `data/` 的動作必須還原，不得污染使用者資料。
 - 所有 `/api/` 端點須通過登入守衛（PWA 兩路徑除外）。
