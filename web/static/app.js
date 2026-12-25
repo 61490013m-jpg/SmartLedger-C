@@ -103,6 +103,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     // 綁定事件：報表
     document.getElementById("btn-export-report").addEventListener("click", exportReport);
 
+    // 綁定事件：F2 CSV 匯出匯入
+    document.getElementById("btn-export-csv").addEventListener("click", exportCsv);
+    document.getElementById("btn-import-pick").addEventListener("click", () => {
+        document.getElementById("import-file").click();
+    });
+    document.getElementById("import-file").addEventListener("change", handleImportFile);
+
     // 綁定事件：AI 財務健檢
     document.getElementById("btn-ai-advice").addEventListener("click", handleAiAdvice);
 
@@ -160,6 +167,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("btn-expense-close").addEventListener("click", closeExpenseModal);
     document.getElementById("btn-expense-cancel").addEventListener("click", closeExpenseModal);
     document.getElementById("expense-form").addEventListener("submit", handleAddExpense);
+    document.getElementById("btn-split-ai-parse").addEventListener("click", handleSplitAiParse);
     document.getElementById("btn-split-all").addEventListener("click", () => setSplitChecks(true));
     document.getElementById("btn-split-none").addEventListener("click", () => setSplitChecks(false));
     document.getElementById("btn-copy-link").addEventListener("click", copyShareLink);
@@ -944,8 +952,151 @@ async function exportReport() {
 }
 
 // ----------------------------------------------------------------------
-// AI 智能記帳（呼叫 /api/ai-parse，批量解析後預覽確認新增）
+// F2：CSV 匯出匯入（預覽比對 → 確認後寫入，ID 由後端重新配號）
 // ----------------------------------------------------------------------
+
+let importPending = null;   // 待確認寫入的合法帳目清單
+
+async function exportCsv() {
+    const start = document.getElementById("export-start").value;
+    const end = document.getElementById("export-end").value;
+    if (start && end && start > end) {
+        alert("起始日期不可以晚於結束日期。");
+        return;
+    }
+    const params = [];
+    if (start) params.push("start=" + encodeURIComponent(start));
+    if (end) params.push("end=" + encodeURIComponent(end));
+    const url = `${API_BASE}/records/export` + (params.length ? "?" + params.join("&") : "");
+    try {
+        const res = await fetch(url);
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            alert(data.error || "匯出失敗。");
+            return;
+        }
+        // 從伺服器附件標頭取檔名（含時間區間），失敗時退回預設
+        const disp = res.headers.get("Content-Disposition") || "";
+        const match = disp.match(/filename="?([^"]+)"?/);
+        const blob = await res.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = match ? match[1] : "smartledger_records.csv";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(a.href);
+    } catch (err) {
+        console.error("CSV 匯出失敗：", err);
+        alert("匯出失敗，請確認伺服器是否運行中。");
+    }
+}
+
+async function handleImportFile(event) {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";   // 清空讓同一檔案可重複選取
+    if (!file) return;
+
+    const preview = document.getElementById("import-preview");
+    const status = document.getElementById("import-status");
+    status.textContent = "解析中……";
+    preview.style.display = "none";
+    importPending = null;
+
+    try {
+        const text = await file.text();
+        const res = await fetch(`${API_BASE}/records/import/preview`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ csv: text }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            status.textContent = `預覽失敗：${data.error || "未知錯誤"}`;
+            return;
+        }
+        if (!data.valid_count) {
+            status.textContent = "沒有可匯入的合法資料。";
+            renderImportErrors(data.errors);
+            return;
+        }
+        importPending = data.records;
+        status.textContent = "";
+        renderImportPreview(file.name, data);
+    } catch (err) {
+        console.error("CSV 匯入預覽失敗：", err);
+        status.textContent = "預覽失敗，請確認檔案格式。";
+    }
+}
+
+function renderImportErrors(errors) {
+    const preview = document.getElementById("import-preview");
+    if (!errors || !errors.length) { preview.style.display = "none"; return; }
+    preview.style.display = "block";
+    preview.innerHTML = "<strong>錯誤明細：</strong><br>"
+        + errors.map(e => escapeHtml(e)).join("<br>");
+}
+
+function renderImportPreview(name, data) {
+    const preview = document.getElementById("import-preview");
+    const rows = data.records.slice(0, 20);   // 只顯示前 20 筆
+    const html = []
+        + `<strong>檔案：</strong>${escapeHtml(name)}<br>`
+        + `<strong>合法資料：</strong>${data.valid_count} 筆`
+        + (data.error_count ? `（<span style="color:#c0392b;">${data.error_count} 筆將被跳過</span>）` : "")
+        + "<br><table style=\"width:100%;border-collapse:collapse;font-size:.85rem;\">"
+        + "<thead><tr>"
+        + ["日期", "類型", "分類", "金額", "幣別", "備註"]
+            .map(h => `<th style=\"text-align:left;border-bottom:1px solid #ddd;padding:4px 6px;\">${h}</th>`)
+            .join("")
+        + "</tr></thead><tbody>"
+        + rows.map(r => `<tr>`
+            + [r.date, r.type ? "收入" : "支出", r.category,
+               Number(r.amount).toFixed(2), r.currency, r.note || ""]
+                .map(c => `<td style=\"border-bottom:1px solid #f0f0f0;padding:4px 6px;\">${escapeHtml(String(c))}</td>`)
+                .join("")
+            + "</tr>").join("")
+        + "</tbody></table>";
+    if (data.valid_count > rows.length) {
+        html.push(`<p class="hint">……另有 ${data.valid_count - rows.length} 筆未顯示。</p>`);
+    }
+    if (data.errors && data.errors.length) {
+        html.push("<p class=\"hint\" style=\"color:#c0392b;\">錯誤範例："
+            + data.errors.slice(0, 5).map(e => escapeHtml(e)).join("；") + "</p>");
+    }
+    html.push(`<div class="ai-row ai-row-actions">`
+        + `<button type="button" class="btn btn-primary" id="btn-import-confirm">確認匯入 ${data.valid_count} 筆</button>`
+        + `</div>`);
+    preview.style.display = "block";
+    preview.innerHTML = html.join("");
+    document.getElementById("btn-import-confirm").addEventListener("click", confirmImport);
+}
+
+async function confirmImport() {
+    if (!importPending || !importPending.length) return;
+    const status = document.getElementById("import-status");
+    status.textContent = "寫入中……";
+    try {
+        const res = await fetch(`${API_BASE}/records/import/confirm`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ records: importPending }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+            status.textContent = `匯入完成：新增 ${data.imported} 筆。`;
+            importPending = null;
+            document.getElementById("import-preview").style.display = "none";
+            await loadRecords();   // 重新整理帳目列表
+            await loadStats();     // 同步更新摘要與圖表
+        } else {
+            status.textContent = `匯入失敗：${data.error || "未知錯誤"}`;
+        }
+    } catch (err) {
+        console.error("CSV 匯入確認失敗：", err);
+        status.textContent = "匯入失敗，請確認伺服器是否運行中。";
+    }
+}
 
 // AI 可能回傳的同義分類 → 對應到共用分類清單（降低無法對應的機率）
 const AI_CATEGORY_SYNONYMS = {
@@ -2056,11 +2207,17 @@ function renderExpenseTable() {
             ? `<button class="btn btn-sm btn-delete" onclick="deleteGroupExpense(${e.expense_id})">刪除</button>`
             : "";
         const splitNames = e.splits.map(memberName).join("、");
+        // F1：多幣別顯示——原幣別金額＋TWD 折算（後端已附 amount_twd）
+        const cur = e.currency || "TWD";
+        const amountHtml = cur === "TWD"
+            ? fmtNT(e.amount)
+            : `${e.amount.toLocaleString("zh-TW", { minimumFractionDigits: 2 })} ${cur}`
+                + `<div class="amount-twd">≈ ${fmtNT(e.amount_twd != null ? e.amount_twd : e.amount)}</div>`;
         return `
             <tr>
                 <td>${e.date}</td>
                 <td>${escapeHtml(e.category)}</td>
-                <td class="amount-cell type-expense">${fmtNT(e.amount)}</td>
+                <td class="amount-cell type-expense">${amountHtml}</td>
                 <td>${escapeHtml(memberName(e.payer_id))}</td>
                 <td>${escapeHtml(splitNames)}</td>
                 <td>${escapeHtml(e.note)}</td>
@@ -2076,6 +2233,8 @@ function openExpenseModal() {
     if (!d) return;
     const form = document.getElementById("expense-form");
     form.reset();
+    hideSplitAiPreview();
+    setSplitAiStatus("", "");
     document.getElementById("expense-error").textContent = "";
     document.getElementById("expense-date").value =
         new Date().toISOString().slice(0, 10);
@@ -2096,6 +2255,7 @@ function openExpenseModal() {
 
 function closeExpenseModal() {
     document.getElementById("expense-modal").style.display = "none";
+    hideSplitAiPreview();
 }
 
 function setSplitChecks(checked) {
@@ -2116,6 +2276,7 @@ async function handleAddExpense(e) {
         date: document.getElementById("expense-date").value,
         category: document.getElementById("expense-category").value.trim(),
         amount: parseFloat(document.getElementById("expense-amount").value),
+        currency: document.getElementById("expense-currency").value,
         payer_id: document.getElementById("expense-payer").value,
         split_ids: splitIds,
         note: document.getElementById("expense-note").value.trim(),
@@ -2135,6 +2296,150 @@ async function handleAddExpense(e) {
     } catch (err) {
         document.getElementById("expense-error").textContent = err.message;
     }
+}
+
+// ----- 分帳 AI 智能記帳（與帳目列表相同流程：解析 → 預覽 → 確認新增） -----
+
+// 目前預覽中的分帳批量解析結果（確認新增前暫存於前端）
+let splitBatchRecords = [];
+let splitBatchSkipped = 0;
+
+async function handleSplitAiParse() {
+    const identity = myIdentity(currentGroupId);
+    if (!identity || !currentGroupId) return;
+
+    const input = document.getElementById("split-ai-input");
+    const btn = document.getElementById("btn-split-ai-parse");
+    const text = input.value.trim();
+    if (!text) {
+        setSplitAiStatus("請輸入記帳內容，例如：「小華付午餐350、小明付計程車200」（單行可多筆、可多行批量）。", "error");
+        return;
+    }
+
+    btn.disabled = true;
+    hideSplitAiPreview();
+    setSplitAiStatus("AI 解析中…（推理模型約需數秒至數十秒）", "loading");
+
+    try {
+        const resp = await fetch(`${API_BASE}/groups/${currentGroupId}/ai-parse`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+            throw new Error(data.error || "AI 解析失敗");
+        }
+        showSplitAiPreview(data.records || [], data.skipped || 0);
+        input.value = "";
+    } catch (err) {
+        setSplitAiStatus(err.message + "，或改用手動輸入。", "error");
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+// 顯示批量解析預覽清單：可刪除單筆，確認後批次新增
+function showSplitAiPreview(records, skipped) {
+    splitBatchRecords = records.map(r => ({ ...r }));
+    splitBatchSkipped = skipped || 0;
+    renderSplitAiPreview();
+    document.getElementById("split-ai-preview").style.display = "block";
+    setSplitAiStatus("", "");
+}
+
+function hideSplitAiPreview() {
+    splitBatchRecords = [];
+    splitBatchSkipped = 0;
+    const box = document.getElementById("split-ai-preview");
+    if (!box) return;
+    box.innerHTML = "";
+    box.style.display = "none";
+}
+
+function renderSplitAiPreview() {
+    const box = document.getElementById("split-ai-preview");
+
+    let html = `<div class="ai-preview-head">解析出 ${splitBatchRecords.length} 筆支出`;
+    if (splitBatchSkipped > 0) {
+        html += `（另有 ${splitBatchSkipped} 筆無法解析，已跳過）`;
+    }
+    html += "，確認無誤後按「確認新增」：";
+    html += `</div><div class="ai-preview-list">`;
+    splitBatchRecords.forEach((rec, idx) => {
+        const noteText = rec.note ? "｜" + escapeHtml(rec.note) : "";
+        html += `<div class="ai-preview-item">
+            <span class="ai-preview-info">${rec.date}｜${escapeHtml(rec.category)}｜${fmtNT(rec.amount)}｜付款人：${escapeHtml(rec.payer_name || "")}${noteText}</span>
+            <button type="button" class="ai-preview-del" data-idx="${idx}" title="刪除這筆">×</button>
+        </div>`;
+    });
+    html += `</div>
+        <button type="button" class="btn btn-primary btn-batch-confirm" id="btn-split-batch-confirm">確認新增（${splitBatchRecords.length} 筆，全員平均分攤）</button>`;
+
+    box.innerHTML = html;
+
+    box.querySelectorAll(".ai-preview-del").forEach(btn => {
+        btn.addEventListener("click", () => {
+            splitBatchRecords.splice(Number(btn.dataset.idx), 1);
+            if (splitBatchRecords.length === 0) hideSplitAiPreview();
+            else renderSplitAiPreview();
+        });
+    });
+    document.getElementById("btn-split-batch-confirm").addEventListener("click", confirmSplitAiBatch);
+}
+
+// 批次新增：逐筆 POST /api/groups/<gid>/expenses，全成功即關閉 Modal 並刷新詳情
+async function confirmSplitAiBatch() {
+    if (splitBatchRecords.length === 0) return;
+    const identity = myIdentity(currentGroupId);
+    if (!identity || !currentGroupId) return;
+
+    const btn = document.getElementById("btn-split-batch-confirm");
+    btn.disabled = true;
+
+    // 預設全員平均拆分（與手動新增 Modal 的預設行為一致）
+    const allMemberIds = (currentGroupDetail?.members || []).map(m => m.member_id);
+
+    const total = splitBatchRecords.length;
+    let ok = 0, fail = 0;
+    for (const rec of splitBatchRecords) {
+        try {
+            const resp = await fetch(`${API_BASE}/groups/${currentGroupId}/expenses`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    date: rec.date,
+                    category: rec.category,
+                    amount: rec.amount,
+                    note: rec.note,
+                    payer_id: rec.payer_id,
+                    split_ids: allMemberIds,
+                    member_id: identity.member_id,
+                }),
+            });
+            if (resp.ok) ok++; else fail++;
+        } catch (err) {
+            fail++;
+        }
+        setSplitAiStatus(`新增中…（${ok + fail}/${total}）`, "loading");
+    }
+
+    if (fail === 0) {
+        hideSplitAiPreview();
+        closeExpenseModal();
+        await openGroup(currentGroupId);   // 重新載入詳情以更新餘額
+    } else {
+        // 失敗的筆數保留在預覽清單中，可修正後重試
+        setSplitAiStatus(`新增完成：成功 ${ok} 筆、失敗 ${fail} 筆，失敗的已保留在清單中可重試。`, "error");
+        splitBatchRecords = splitBatchRecords.slice(ok);
+        renderSplitAiPreview();
+    }
+}
+
+function setSplitAiStatus(msg, kind) {
+    const el = document.getElementById("split-ai-status");
+    el.textContent = msg;
+    el.className = "ai-status" + (kind ? " ai-" + kind : "");
 }
 
 // ----- 刪除支出 -----
@@ -2176,3 +2481,52 @@ async function copyShareLink() {
         setTimeout(() => { btn.textContent = "複製"; }, 1500);
     }
 }
+
+// ======================================================================
+// PWA：Service Worker 註冊與安裝提示
+// ======================================================================
+
+// 註冊 Service Worker（僅在安全情境：HTTPS 或 localhost）
+if ("serviceWorker" in navigator
+        && (location.protocol === "https:" || location.hostname === "localhost"
+            || location.hostname === "127.0.0.1")) {
+    window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/sw.js").catch((err) => {
+            console.warn("Service Worker 註冊失敗：", err);
+        });
+    });
+}
+
+// 安裝提示：瀏覽器觸發 beforeinstallprompt 時顯示「安裝 App」按鈕
+// （iOS Safari 不支援此事件，使用者需手動加入主畫面）
+let installPromptEvent = null;
+
+window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();               // 阻止瀏覽器自帶提示，改由自己的按鈕觸發
+    installPromptEvent = e;
+    const btn = document.getElementById("btn-install");
+    if (btn) btn.style.display = "";
+});
+
+// 已安裝（standalone 模式）時隱藏按鈕
+window.addEventListener("appinstalled", () => {
+    installPromptEvent = null;
+    const btn = document.getElementById("btn-install");
+    if (btn) btn.style.display = "none";
+});
+
+document.addEventListener("DOMContentLoaded", () => {
+    const btn = document.getElementById("btn-install");
+    if (!btn) return;
+    // 事件可能早於 DOM 就緒觸發，補一次顯示檢查
+    if (installPromptEvent) btn.style.display = "";
+    btn.addEventListener("click", async () => {
+        if (!installPromptEvent) return;
+        installPromptEvent.prompt();
+        const choice = await installPromptEvent.userChoice;
+        if (choice.outcome === "accepted") {
+            btn.style.display = "none";
+        }
+        installPromptEvent = null;
+    });
+});

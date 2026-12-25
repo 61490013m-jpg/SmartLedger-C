@@ -1524,3 +1524,25 @@ footer {
         align-items: stretch;
     }
 }
+
+/* ===== PWA：安裝按鈕與 standalone 模式 ===== */
+
+/* 「安裝 App」按鈕：預設 display:none，由 JS 在收到 beforeinstallprompt 後顯示 */
+.btn-install {
+    background: rgba(0, 113, 227, 0.1);
+    color: var(--accent);
+    border: 1px solid rgba(0, 113, 227, 0.35);
+    font-weight: 600;
+}
+
+.btn-install:hover {
+    background: rgba(0, 113, 227, 0.18);
+}
+
+/* 已安裝（standalone）時：預留瀏海／home indicator 的安全邊距 */
+@media (display-mode: standalone) {
+    body {
+        padding-top: calc(32px + env(safe-area-inset-top));
+        padding-bottom: calc(64px + env(safe-area-inset-bottom));
+    }
+}

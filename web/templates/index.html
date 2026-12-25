@@ -2,8 +2,15 @@
 <html lang="zh-TW">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>SmartLedger-C 記帳本</title>
+    <link rel="manifest" href="/manifest.webmanifest">
+    <meta name="theme-color" content="#0a84ff">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="SmartLedger">
+    <link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+    <link rel="icon" type="image/png" href="/static/icons/icon-192.png">
     <link rel="stylesheet" href="/static/style.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
 </head>
@@ -18,6 +25,7 @@
                 <button id="btn-auto-refresh" class="btn btn-small">開啟自動更新</button>
                 <button id="btn-refresh-now" class="btn btn-small">立即更新</button>
                 <span class="user-chip" id="user-chip"></span>
+                <button id="btn-install" class="btn btn-small btn-install" style="display:none;">安裝 App</button>
                 <button id="btn-logout" class="btn btn-small">登出</button>
             </div>
         </header>
@@ -193,6 +201,35 @@
                 <p class="hint">點擊「匯出報表」會彙整總覽、月度統計與分類支出，同步寫入 <code>data/report.txt</code>（與 C 版相同路徑）。</p>
                 <pre class="report-preview" id="report-preview">尚未匯出。點「匯出報表」產生報表預覽。</pre>
             </section>
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>CSV 匯出</h2>
+                    <div class="panel-actions">
+                        <button id="btn-export-csv" class="btn btn-primary">匯出 CSV</button>
+                    </div>
+                </div>
+                <p class="hint">將帳目匯出為 CSV（UTF-8 BOM，Excel 開啟中文不亂碼），欄位相容現有 9 欄格式；可留空＝全部、或選時間區間。</p>
+                <div class="form-group">
+                    <label>時間區間（可留空）</label>
+                    <div>
+                        <input type="date" id="export-start" class="range-input" aria-label="匯出起始日期">
+                        <span>～</span>
+                        <input type="date" id="export-end" class="range-input" aria-label="匯出結束日期">
+                    </div>
+                </div>
+            </section>
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>CSV 匯入</h2>
+                    <div class="panel-actions">
+                        <button id="btn-import-pick" class="btn btn-primary">選擇 CSV 檔案</button>
+                        <input type="file" id="import-file" accept=".csv,text/csv" style="display:none;">
+                    </div>
+                </div>
+                <p class="hint">匯入 CSV（表頭需含 <code>date,type,category,amount</code>，可附 note／payment／currency）。先預覽比對驗證結果，確認後才寫入；匯入資料一律重新配號，不與既有帳目 ID 衝突。照片欄不匯入。</p>
+                <div class="ai-preview" id="import-preview" style="display:none;"></div>
+                <p class="ai-status" id="import-status"></p>
+            </section>
         </div><!-- /page-report -->
 
         <!-- 分頁五：AI 助手（財務健檢＋智慧問答） -->
@@ -353,11 +390,11 @@
                             <div class="member-chips" id="detail-members"></div>
                         </div>
                         <div class="detail-block">
-                            <h3>目前餘額</h3>
+                            <h3>目前餘額（TWD 折算）</h3>
                             <ul class="balance-list" id="detail-balances"></ul>
                         </div>
                         <div class="detail-block">
-                            <h3>結算建議</h3>
+                            <h3>結算建議（TWD 折算）</h3>
                             <ul class="settle-list" id="detail-settlements"></ul>
                         </div>
                     </div>
@@ -575,6 +612,18 @@
                 <button class="btn-close" id="btn-expense-close">×</button>
             </div>
             <form id="expense-form">
+                <!-- AI 智能記帳：與帳目列表相同，解析後預覽確認新增 -->
+                <div class="ai-box">
+                    <label for="split-ai-input">AI 智能記帳（每行一筆，可批量）</label>
+                    <textarea id="split-ai-input" rows="3" maxlength="2000"
+                              placeholder="例：小華付午餐 350、小明付計程車 200&#10;誰付了什麼，直接寫即可"></textarea>
+                    <div class="ai-row ai-row-actions">
+                        <button type="button" class="btn btn-primary" id="btn-split-ai-parse">AI 解析</button>
+                    </div>
+                    <p class="ai-status" id="split-ai-status"></p>
+                    <!-- 解析結果預覽：確認後批次新增 -->
+                    <div class="ai-preview" id="split-ai-preview" style="display:none;"></div>
+                </div>
                 <div class="form-group">
                     <label>日期</label>
                     <input type="date" id="expense-date" required>
@@ -596,6 +645,21 @@
                 <div class="form-group">
                     <label>金額</label>
                     <input type="number" id="expense-amount" step="0.01" min="0.01" required>
+                </div>
+                <div class="form-group">
+                    <label>幣別（非 TWD 自動折算計算分攤）</label>
+                    <select id="expense-currency">
+                        <option value="TWD">TWD 台幣</option>
+                        <option value="USD">USD 美元</option>
+                        <option value="JPY">JPY 日圓</option>
+                        <option value="EUR">EUR 歐元</option>
+                        <option value="CNY">CNY 人民幣</option>
+                        <option value="KRW">KRW 韓元</option>
+                        <option value="HKD">HKD 港幣</option>
+                        <option value="GBP">GBP 英鎊</option>
+                        <option value="SGD">SGD 新加坡幣</option>
+                        <option value="THB">THB 泰銖</option>
+                    </select>
                 </div>
                 <div class="form-group">
                     <label>誰付款？</label>

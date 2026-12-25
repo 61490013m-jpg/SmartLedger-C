@@ -8,10 +8,12 @@ SmartLedger-C 分帳（群組共同支出）資料模組。
 儲存檔案：
     data/shared/groups.csv    group_id,name,created_at,token,owner_key
     data/shared/members.csv   group_id,member_id,name,joined_at
-    data/shared/expenses.csv  expense_id,group_id,date,category,amount,note,
-                              payer_id,splits,created_by
+    data/shared/expenses.csv  expense_id,group_id,date,category,amount,currency,
+                              note,payer_id,splits,created_by
 
 splits 為「共同分攤成員」的 member_id JSON 陣列（所選成員平均拆分）。
+currency：支出幣別（F1 多幣別支援），舊資料無此欄時視為 TWD；
+          分帳與結算一律折算為 TWD 計算（匯率表由 server 傳入）。
 token     ：分享連結用亂數碼（/join/<token>），僅建立者可見。
 owner_key ：建立者管理密鑰（刪改任何帳目、查看分享連結），
             建立時回傳一次後由前端保存於 localStorage，不會出現在列表 API。
@@ -66,7 +68,10 @@ def _write_rows(path, fieldnames, rows):
 GROUP_FIELDS = ["group_id", "name", "created_at", "token", "owner_key"]
 MEMBER_FIELDS = ["group_id", "member_id", "name", "joined_at"]
 EXPENSE_FIELDS = ["expense_id", "group_id", "date", "category", "amount",
-                  "note", "payer_id", "splits", "created_by"]
+                  "currency", "note", "payer_id", "splits", "created_by"]
+
+CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
+DEFAULT_CURRENCY = "TWD"
 
 
 def load_groups():
@@ -120,6 +125,8 @@ def load_expenses():
                 "date": row["date"],
                 "category": row["category"],
                 "amount": float(row["amount"]),
+                # F1：舊資料無 currency 欄時視為 TWD（向後相容）
+                "currency": _normalize_currency(row.get("currency")),
                 "note": row.get("note", ""),
                 "payer_id": row["payer_id"],
                 "splits": [str(s) for s in splits],
@@ -134,6 +141,26 @@ def load_expenses():
 # ----------------------------------------------------------------------
 # 群組／成員
 # ----------------------------------------------------------------------
+
+def _normalize_currency(value):
+    """正規化幣別代碼：空白或非法格式一律退回 TWD（向後相容舊資料）。"""
+    text = str(value or "").strip().upper()
+    return text if CURRENCY_RE.match(text) else DEFAULT_CURRENCY
+
+
+def _to_twd(amount, currency, rates):
+    """將某幣別金額折算為 TWD；無匯率表或不明幣別時原值返回。
+
+    與 server.to_twd 相同語意（匯率表為 {CODE: 對美元匯率}）。
+    """
+    if not rates or currency in (None, "", DEFAULT_CURRENCY):
+        return amount
+    rate_cur = rates.get(currency)
+    rate_twd = rates.get(DEFAULT_CURRENCY)
+    if not rate_cur or not rate_twd:
+        return amount
+    return amount * rate_twd / rate_cur
+
 
 def _next_id(rows, key):
     if not rows:
@@ -288,10 +315,12 @@ def delete_group(group_id, owner_key):
     return True, None
 
 
-def get_group_detail(group_id, owner_key=None):
+def get_group_detail(group_id, owner_key=None, rates=None):
     """群組詳情：成員、支出、餘額、結算建議。
 
     owner_key 正確時才回傳分享 token 並標記 is_owner。
+    rates（F1）：匯率表 {CODE: 對美元匯率}，供多幣別支出折算 TWD；
+    每筆支出另附 amount_twd 欄位供前端直接顯示折算金額。
     回傳 None 表示群組不存在。
     """
     group = next((g for g in load_groups()
@@ -306,7 +335,12 @@ def get_group_detail(group_id, owner_key=None):
     is_owner = bool(owner_key) and secrets.compare_digest(
         group["owner_key"], str(owner_key))
 
-    balances = compute_balances(members, expenses)
+    # F1：逐筆附 TWD 折算金額（無匯率時等於原值）
+    for e in expenses:
+        e["amount_twd"] = round(
+            _to_twd(e["amount"], e.get("currency"), rates), 2)
+
+    balances = compute_balances(members, expenses, rates)
     settlements = compute_settlements(balances, members)
 
     return {
@@ -357,6 +391,9 @@ def add_expense(group_id, data):
 
     note = str(data.get("note", "")).strip()[:MAX_NOTE_LEN]
 
+    # F1：幣別（預設 TWD；非法代碼退回 TWD， server 端另有白名單驗證）
+    currency = _normalize_currency(data.get("currency"))
+
     members = [m for m in load_members() if m["group_id"] == group_id]
     member_ids = {m["member_id"] for m in members}
 
@@ -385,6 +422,7 @@ def add_expense(group_id, data):
         "date": exp_date,
         "category": category,
         "amount": amount,
+        "currency": currency,
         "note": note,
         "payer_id": payer_id,
         "splits": json.dumps(split_ids),
@@ -424,21 +462,26 @@ def delete_expense(group_id, expense_id, member_id=None, owner_key=None):
 # 結算計算
 # ----------------------------------------------------------------------
 
-def compute_balances(members, expenses):
-    """每位成員的淨額：已付總額 − 應付總額（正＝應收，負＝應付）。"""
+def compute_balances(members, expenses, rates=None):
+    """每位成員的淨額：已付總額 − 應付總額（正＝應收，負＝應付）。
+
+    F1：多幣別支出一律先折算為 TWD 再拆分與結算；
+    rates 為 None 或無該幣別匯率時，該筆以原值計算（退回單幣別行為）。
+    """
     paid = {m["member_id"]: 0.0 for m in members}
     owed = {m["member_id"]: 0.0 for m in members}
 
     for e in expenses:
+        amount_twd = _to_twd(e["amount"], e.get("currency"), rates)
         if e["payer_id"] in paid:
-            paid[e["payer_id"]] += e["amount"]
+            paid[e["payer_id"]] += amount_twd
         n = len(e["splits"])
         if n == 0:
             continue
         # 平均拆分，除不盡的零頭歸給第一位分攤者，確保總和等於原金額
-        base = round(e["amount"] / n, 2)
+        base = round(amount_twd / n, 2)
         shares = [base] * n
-        shares[0] = round(e["amount"] - base * (n - 1), 2)
+        shares[0] = round(amount_twd - base * (n - 1), 2)
         for mid, share in zip(e["splits"], shares):
             if mid in owed:
                 owed[mid] += share
