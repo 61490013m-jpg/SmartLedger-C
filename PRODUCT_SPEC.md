@@ -135,8 +135,11 @@ Priority 定義：**P0**＝核心必要（缺則產品不成立）、**P1**＝�
 | 功能 | 規格 |
 |---|---|
 | 帳目 CRUD | 新增／修改／刪除／關鍵字查詢；流水號 id 唯一 |
-| CSV 儲存 | `data/records.csv`，UTF-8、Excel 相容；欄位：id, date, type, category, amount, note, payment, currency, photo |
-| 向後相容 | 舊 CSV 無 payment／currency 欄時，自動補「現金」／「TWD」 |
+| **批次刪除** | 總覽列表勾選多筆（含全選）後一次刪除；後端 `DELETE /api/records`（body 含 ids），一併清除關聯照片檔（P1，✅） |
+| **帳目時間戳** | 每筆帳記錄 `created_at`／`updated_at`（本地時間）；編輯 Modal 顯示「新增時間｜上次編輯」；舊資料無時間戳向後相容（P2，✅） |
+| 列表欄位 | 總覽表格不顯示 ID 欄（以批次勾選欄取代），減少視覺雜訊（✅） |
+| CSV 儲存 | `data/records.csv`，UTF-8、Excel 相容；欄位：id, date, type, category, amount, note, payment, currency, photo, created_at, updated_at |
+| 向後相容 | 舊 CSV 無 payment／currency 欄時，自動補「現金」／「TWD」；無時間戳欄時預設空值 |
 | 排序 | 依日期（新到舊，列表預設）／依金額 |
 | 收支類型 | 支出（expense）／收入（income） |
 | 分類 | 8 個預設分類；自訂分類上限 32 個；`data/categories.txt` |
@@ -262,7 +265,7 @@ Priority 定義：**P0**＝核心必要（缺則產品不成立）、**P1**＝�
 | v0.7 | 協作與外幣 | 登入帳號、分帳群組＋邀請連結、付款方式、幣別與即時匯率、逐筆折算、AI 問答 |
 | v0.8 | 體驗完善 | 群組管理、統計區間篩選、AI 解析付款方式幣別、照片、日期排序 |
 | v0.9 | 行動化重構 | 移除 C 核心（純 Python）、分帳 AI 智能記帳、PWA（manifest／SW／安裝提示／離線快取）、自助註冊＋帳號資料隔離、文件全面更新、免費雲端部署 |
-| **v0.10（開發中）** | **Backlog 落地** | **分帳群組多幣別支援＋即時折算（F1 ✅）**、**CSV 匯入匯出（F2 ✅）** |
+| **v0.10（開發中）** | **Backlog 落地** | **分帳群組多幣別支援＋即時折算（F1 ✅）**、**CSV 匯入匯出（F2 ✅）**、**帳目批次刪除＋建立／編輯時間戳＋移除 ID 欄＋匯入錯誤提示修正** |
 
 **未來規劃**詳見 §9（Backlog）。
 

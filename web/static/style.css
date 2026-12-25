@@ -356,9 +356,40 @@ textarea::placeholder {
     opacity: 0.4;
 }
 
+/* 批次刪除按鈕（選取帳目後才顯示，樣式同刪除但較醒目） */
+.btn-danger {
+    background: var(--red);
+    color: #fff;
+}
+
+.btn-danger:hover {
+    background: #b00012;
+}
+
 .btn-small {
     padding: 6px 14px;
     font-size: 0.8rem;
+}
+
+/* 帳目列表勾選欄（批次刪除用） */
+.col-check {
+    width: 32px;
+    text-align: center;
+}
+
+.record-check, #check-all {
+    width: 15px;
+    height: 15px;
+    cursor: pointer;
+    accent-color: var(--red);
+}
+
+/* 編輯 Modal 內的新增／上次編輯時間提示 */
+.record-timestamps {
+    font-size: 0.78rem;
+    color: var(--text-secondary, #86868b);
+    margin: 4px 0 0;
+    text-align: right;
 }
 
 /* ===== 表格 ===== */

@@ -25,7 +25,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from datetime import date
+from datetime import date, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
@@ -282,6 +282,9 @@ def load_records(username=None):
                     "currency": normalize_currency(row.get("currency", "")),
                     # 舊格式列無 photo 欄位，預設空字串（無照片）
                     "photo": (row.get("photo") or "").strip(),
+                    # 舊格式列無時間戳欄位，預設空字串（向後相容）
+                    "created_at": (row.get("created_at") or "").strip(),
+                    "updated_at": (row.get("updated_at") or "").strip(),
                 })
             except (KeyError, ValueError):
                 # 跳過格式錯誤的列，避免整個伺服器掛掉
@@ -296,7 +299,8 @@ def save_records(records, username=None):
     with open(path, "w", encoding="utf-8", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["id", "date", "type", "category", "amount",
-                         "note", "payment", "currency", "photo"])
+                         "note", "payment", "currency", "photo",
+                         "created_at", "updated_at"])
         for r in records:
             writer.writerow([
                 r["id"],
@@ -308,6 +312,8 @@ def save_records(records, username=None):
                 r.get("payment", "現金"),
                 normalize_currency(r.get("currency", "")),
                 r.get("photo", ""),
+                r.get("created_at", ""),
+                r.get("updated_at", ""),
             ])
 
 
@@ -316,6 +322,11 @@ def next_id(records):
     if not records:
         return 1
     return max(r["id"] for r in records) + 1
+
+
+def now_str():
+    """目前時間字串（本地時區，YYYY-MM-DD HH:MM:SS），供帳目時間戳使用。"""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
 # ----------------------------------------------------------------------
@@ -327,7 +338,8 @@ def next_id(records):
 # ----------------------------------------------------------------------
 
 RECORD_EXPORT_FIELDS = ["id", "date", "type", "category", "amount",
-                        "note", "payment", "currency", "photo"]
+                        "note", "payment", "currency", "photo",
+                        "created_at", "updated_at"]
 
 # 單次匯入上限（避免超大檔案佔滿伺服器記憶體／磁碟）
 MAX_IMPORT_ROWS = 5000
@@ -356,6 +368,8 @@ def build_records_csv(records):
             r.get("payment", "現金"),
             r.get("currency", "TWD"),
             r.get("photo", ""),
+            r.get("created_at", ""),
+            r.get("updated_at", ""),
         ])
     return "\ufeff" + buf.getvalue()
 
@@ -2274,6 +2288,9 @@ class LedgerHandler(BaseHTTPRequestHandler):
             "payment": normalize_payment(data.get("payment", "")),
             "currency": normalize_currency(data.get("currency", "")),
             "photo": "",
+            # 時間戳：新增時同時記錄建立與編輯時間
+            "created_at": now_str(),
+            "updated_at": now_str(),
         }
 
         # 需求⑥：帳目可附一張照片（前端送 data URI）
@@ -2387,6 +2404,8 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 elif data.get("photo") == "":
                     delete_photo(r.get("photo", ""), self._session_username())
                     r["photo"] = ""
+                # 時間戳：任何修改都更新「上次編輯時間」
+                r["updated_at"] = now_str()
                 save_records(records, self._session_username())
                 self._send_json({"ok": True, "record": r})
                 return
@@ -2438,6 +2457,39 @@ class LedgerHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json({"ok": True})
                 return
+
+        # 批次刪除：DELETE /api/records（無尾Slash），body {"ids": [1, 2, ...]}
+        # 一筆筆清掉對應照片檔後整批移除，回傳實際刪除筆數
+        if parsed.path == "/api/records":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            ids_raw = data.get("ids")
+            if not isinstance(ids_raw, list) or not ids_raw:
+                self._send_json({"error": "缺少要刪除的 ID 清單。"}, 400)
+                return
+            try:
+                ids = {int(i) for i in ids_raw}
+            except (TypeError, ValueError):
+                self._send_json({"error": "ID 格式錯誤。"}, 400)
+                return
+            username = self._session_username()
+            records = load_records(username)
+            deleted = 0
+            kept = []
+            for r in records:
+                if r["id"] in ids:
+                    delete_photo(r.get("photo", ""), username)
+                    deleted += 1
+                else:
+                    kept.append(r)
+            if not deleted:
+                self._send_json({"error": "沒有找到符合的帳目。"}, 404)
+                return
+            save_records(kept, username)
+            self._send_json({"ok": True, "deleted": deleted})
+            return
 
         if not parsed.path.startswith("/api/records/"):
             self.send_error(404, "Not found")
