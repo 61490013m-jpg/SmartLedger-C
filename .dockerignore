@@ -1,0 +1,9 @@
+# 部署映像只帶 App 本體（web/），機密／個人資料／文件／測試一律排除
+.git
+data/
+docs/
+tests/
+scripts/
+**/__pycache__/
+**/.DS_Store
+web/ai_config.json
