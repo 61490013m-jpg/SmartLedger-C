@@ -446,13 +446,18 @@ tbody td:nth-child(6) {
     max-width: 110px;
 }
 
-/* 帳目列表「操作」欄固定靠右收緊，讓按鈕更容易看到 */
-#records-table tbody td:last-child,
-#records-table thead th:last-child {
+/* 帳目列表「操作」欄固定在可視區右緣（sticky），表格水平捲動時Always可見 */
+#records-table thead th:last-child,
+#records-table tbody td:last-child {
+    position: sticky;
+    right: 0;
+    background: var(--surface);
     white-space: nowrap;
+    box-shadow: -6px 0 6px -4px rgba(0, 0, 0, 0.12);
 }
 
 #records-table thead th:last-child {
+    z-index: 2;
     text-align: right;
 }
 

@@ -804,7 +804,8 @@ function renderMonthly(stats) {
 
     const fmt = (v) => v.toLocaleString("zh-TW", { minimumFractionDigits: 2 });
 
-    tbody.innerHTML = stats.map(s => `
+    // 以最新月份優先顯示（API 回傳由舊到新，這裡反轉）
+    tbody.innerHTML = [...stats].reverse().map(s => `
         <tr>
             <td>${s.month}</td>
             <td class="type-income">+${fmt(s.income)}</td>
