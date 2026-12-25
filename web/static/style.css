@@ -9,6 +9,7 @@
 :root {
     --bg: #f5f5f7;
     --surface: #ffffff;
+    --surface-alt: rgba(0, 0, 0, 0.025);
     --text-primary: #1d1d1f;
     --text-secondary: #6e6e73;
     --text-tertiary: #86868b;
@@ -18,12 +19,39 @@
     --red: #d70015;
     --orange: #b25000;
     --separator: rgba(0, 0, 0, 0.08);
+    --separator-strong: rgba(0, 0, 0, 0.2);
+    --input-border: rgba(0, 0, 0, 0.14);
+    --row-border: rgba(0, 0, 0, 0.05);
+    --row-hover: rgba(0, 0, 0, 0.02);
     --fill: rgba(118, 118, 128, 0.12);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.04);
     --shadow-md: 0 4px 20px rgba(0, 0, 0, 0.06);
     --radius-lg: 18px;
     --radius-md: 12px;
     --radius-sm: 10px;
+}
+
+/* ===== 深色模式（data-theme="dark"，跟隨系統或手動切換） ===== */
+[data-theme="dark"] {
+    --bg: #000000;
+    --surface: #1c1c1e;
+    --surface-alt: rgba(255, 255, 255, 0.04);
+    --text-primary: #f5f5f7;
+    --text-secondary: #98989f;
+    --text-tertiary: #6e6e73;
+    --accent: #0a84ff;
+    --accent-hover: #409cff;
+    --green: #30d158;
+    --red: #ff453a;
+    --orange: #ff9f0a;
+    --separator: rgba(255, 255, 255, 0.1);
+    --separator-strong: rgba(255, 255, 255, 0.25);
+    --input-border: rgba(255, 255, 255, 0.18);
+    --row-border: rgba(255, 255, 255, 0.06);
+    --row-hover: rgba(255, 255, 255, 0.04);
+    --fill: rgba(118, 118, 128, 0.24);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+    --shadow-md: 0 4px 20px rgba(0, 0, 0, 0.4);
 }
 
 /* ===== 全域 ===== */
@@ -270,7 +298,7 @@ input[type="date"],
 select,
 textarea {
     background: var(--surface);
-    border: 1px solid rgba(0, 0, 0, 0.14);
+    border: 1px solid var(--input-border);
     border-radius: var(--radius-sm);
     padding: 9px 12px;
     color: var(--text-primary);
@@ -291,7 +319,7 @@ textarea:focus {
 
 input::placeholder,
 textarea::placeholder {
-    color: #aeaeb2;
+    color: var(--text-tertiary);
 }
 /* ===== 按鈕 ===== */
 .btn {
@@ -323,6 +351,13 @@ textarea::placeholder {
 .btn:disabled {
     opacity: 0.4;
     cursor: not-allowed;
+}
+
+/* 深色／淺色模式切換按鈕（圖示型） */
+.btn-theme {
+    padding: 9px 12px;
+    font-size: 1rem;
+    line-height: 1;
 }
 
 .btn-primary {
@@ -428,7 +463,7 @@ thead th {
 
 tbody td {
     padding: 12px 10px;
-    border-bottom: 1px solid rgba(0, 0, 0, 0.05);
+    border-bottom: 1px solid var(--row-border);
     white-space: nowrap;
 }
 
@@ -466,7 +501,7 @@ tbody tr {
 }
 
 tbody tr:hover {
-    background: rgba(0, 0, 0, 0.02);
+    background: var(--row-hover);
 }
 
 .type-expense { color: var(--red); }
@@ -915,7 +950,7 @@ tbody tr:hover {
 }
 
 .category-icon-btn:hover {
-    background: rgba(0, 0, 0, 0.05);
+    background: var(--fill);
     transform: scale(1.1);
 }
 
@@ -977,7 +1012,7 @@ tbody tr:hover {
     margin-top: 4px;
     padding: 5px;
     background: none;
-    border: 1px dashed rgba(0, 0, 0, 0.2);
+    border: 1px dashed var(--separator-strong);
     border-radius: 8px;
     color: var(--text-secondary);
     font-size: 0.8rem;
@@ -992,7 +1027,7 @@ tbody tr:hover {
 
 /* ===== 報表預覽 ===== */
 .report-preview {
-    background: rgba(0, 0, 0, 0.025);
+    background: var(--surface-alt);
     border: 1px solid var(--separator);
     border-radius: var(--radius-md);
     padding: 20px;
@@ -1419,12 +1454,12 @@ footer {
 }
 
 ::-webkit-scrollbar-thumb {
-    background: rgba(0, 0, 0, 0.18);
+    background: var(--separator-strong);
     border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-    background: rgba(0, 0, 0, 0.3);
+    background: var(--text-tertiary);
 }
 
 /* ===== 幣別換算 ===== */

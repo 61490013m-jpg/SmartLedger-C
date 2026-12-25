@@ -29,6 +29,35 @@ function categoryColor(name) {
     return CATEGORY_EXTRA_COLORS[hash % CATEGORY_EXTRA_COLORS.length];
 }
 
+// ===== 深色／淺色模式 =====
+// 主題狀態由 <head> 內聯腳本先行套用（避免閃白），這裡負責切換與持久化
+function isDarkTheme() {
+    return document.documentElement.getAttribute("data-theme") === "dark";
+}
+
+function applyTheme(dark, persist) {
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    if (persist) localStorage.setItem("theme", dark ? "dark" : "light");
+    // 同步瀏覽器／PWA 狀態列顏色
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.content = dark ? "#000000" : "#0a84ff";
+    // 更新切換按鈕圖示
+    const btn = document.getElementById("btn-theme-toggle");
+    if (btn) btn.textContent = dark ? "☀️" : "🌙";
+}
+
+function toggleTheme() {
+    const dark = !isDarkTheme();
+    applyTheme(dark, true);
+    // 圖表圖例文字顏色需跟隨主題，重新渲染
+    if (latestStats) renderChart();
+}
+
+// 圖例文字顏色：深色模式用淺灰，淺色模式用中灰
+function chartLegendColor() {
+    return isDarkTheme() ? "#98989f" : "#6e6e73";
+}
+
 // 預設分類（與 C 版 k_default_categories 一致，供重設使用）
 const DEFAULT_CATEGORIES = ["飲食", "交通", "娛樂", "居住", "醫療", "購物", "薪資", "其他"];
 
@@ -183,6 +212,14 @@ document.addEventListener("DOMContentLoaded", async () => {
     // 綁定事件：自動更新
     document.getElementById("btn-auto-refresh").addEventListener("click", toggleAutoRefresh);
     document.getElementById("btn-refresh-now").addEventListener("click", refreshAll);
+
+    // 綁定事件：深色／淺色模式切換（初始圖示依目前主題）
+    applyTheme(isDarkTheme(), false);
+    document.getElementById("btn-theme-toggle").addEventListener("click", toggleTheme);
+    // 使用者未手動選擇時，跟隨系統主題變化
+    window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", (e) => {
+        if (!localStorage.getItem("theme")) applyTheme(e.matches, false);
+    });
 
     // 綁定事件：登出
     document.getElementById("btn-logout").addEventListener("click", handleLogout);
@@ -725,7 +762,7 @@ function renderChart() {
             plugins: {
                 legend: {
                     position: "right",
-                    labels: { color: "#6e6e73", padding: 15 },
+                    labels: { color: chartLegendColor(), padding: 15 },
                 },
                 tooltip: {
                     callbacks: {
