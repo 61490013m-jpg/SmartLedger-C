@@ -1,160 +1,100 @@
 # SmartLedger-C 組員分工與開發任務說明
 
-> 更新日期：2026-12-15  
+> 更新日期：2026-12-26  
 > 適用對象：SmartLedger-C 三人小組（組長 + 兩位組員）  
-> 依據：`AGENTS.md` 專案規格與 Git 協作紅線
+> 依據：[AGENTS.md](AGENTS.md) 專案規格與 Git 協作紅線
 
 ---
 
 ## 一、目前狀態
 
-- `main` 已同步至 merge 後的 commit：`c10b754`
-- 已從最新 `main` 建立並推送 4 個開發分支：
-  - `feat/core-ledger`
-  - `feat/json-parser`
-  - `feat/ai-bridge`
-  - `feat/ui-report`
-- 目前程式碼為**可編譯骨架**：選單可執行，但 CRUD／排序／CSV／AI／報表均為 stub。
+- 系統已全面移除 C 核心，統一為**純 Python 後端 + PWA 前端**
+  （無任何第三方套件；`python3 web/server.py` 即可啟動）。
+- 工作分支：`feat/pwa-ai-split-revamp`（含分帳 AI 記帳、移除 C、PWA 化、文件更新）。
+- 功能現況詳見 [PRODUCT_SPEC.md](PRODUCT_SPEC.md) §5 與 [README.md](README.md)。
 
 ---
 
-## 二、分支與負責人總表
+## 二、模組與負責人總表
 
-| 分支 | 負責人 | 允許修改的檔案 | 前置依賴 |
+依 [AGENTS.md](AGENTS.md) 的模組划分，三人各認領一個模組，**跨模組改動先開 Issue 討論**：
+
+| 模組 | 負責人 | 允許修改的檔案 | 說明 |
 |---|---|---|---|
-| `feat/core-ledger` | 組員 A（核心與檔案）| `include/ledger.h`、`src/ledger.c` | 無 |
-| `feat/json-parser` | 組員 B（AI 串接）| `include/cJSON.h`、`src/cJSON.c` | 無，先做 |
-| `feat/ai-bridge` | 組員 B（AI 串接）| `include/ai_bridge.h`、`src/ai_bridge.c`、`Makefile` | 先完成 `feat/json-parser` |
-| `feat/ui-report` | 組員 C（UI／報表）| `include/ui.h`、`src/ui.c` | 無 |
+| **A：伺服器與資料層** | 組員 A | `web/server.py`、`web/split_store.py` | HTTP 路由、登入 gate、帳目／分帳 CSV 存取 |
+| **B：AI 端點** | 組員 B | `web/server.py` 的 AI 處理段落、AI prompt 相關函式 | AI 記帳解析、分帳 AI、財務健檢、智能問答 |
+| **C：前端與 PWA** | 組員 C | `web/index.html`、`web/static/app.js`、`web/static/style.css`、`web/static/sw.js`、`web/static/manifest.webmanifest`、`web/static/icons/` | UI／UX、安裝提示、離線快取 |
 
-> 此處先假定**組長**認領**組員 A（核心與檔案）**。若組長想做 AI 或 UI，跟其他組員對調即可，分支可用原本的不用改。
+> 模組 A／B 共用 `web/server.py`：B 只改 AI 相關函式區塊，避免同檔同時編輯。
+> 組長預設認領**模組 A**；若想做 AI 或前端，對調即可，分支不用改。
 
-**遠端分支**
-
-- https://github.com/61490013m-jpg/SmartLedger-C/tree/feat/core-ledger
-- https://github.com/61490013m-jpg/SmartLedger-C/tree/feat/json-parser
-- https://github.com/61490013m-jpg/SmartLedger-C/tree/feat/ai-bridge
-- https://github.com/61490013m-jpg/SmartLedger-C/tree/feat/ui-report
+**建議分支命名**：`feat/<主題>`、`fix/<主題>`、`docs/<主題>`。
 
 ---
 
-## 三、組員 A：核心帳務與檔案系統
+## 三、組員 A：伺服器與資料層
 
-**分支**：`feat/core-ledger`  
-**檔案**：`include/ledger.h`、`src/ledger.c`
+**分支**：`feat/ledger-server`（範例）  
+**檔案**：`web/server.py`（非 AI 段落）、`web/split_store.py`
 
 ### 要做的事
 
-1. 補完以下函式：
-   - `ledger_update_by_id`：依 ID 修改紀錄
-   - `ledger_delete_by_id`：依 ID 刪除紀錄
-   - `ledger_find_by_id`：依 ID 查詢，回傳指標
-   - `ledger_search`：關鍵字查詢，結果寫入 `out`
-2. 補完排序（使用 `qsort`）：
-   - `ledger_sort_by_amount`：依金額排序
-   - `ledger_sort_by_date`：依日期排序
-   - 兩者都要支援升冪／降冪（`descending` 參數）
-3. 補完 CSV 讀寫：
-   - `ledger_load_csv`：讀取 `data/records.csv`
-   - `ledger_save_csv`：寫入 `data/records.csv`
-   - UTF-8 編碼、相容 Excel
-   - 欄位順序：`id,date,type,category,amount,note`
-   - 備註含逗號、引號或換行時要正確跳脫
-4. 保持 `ledger_init` / `ledger_free` / `ledger_add` 現有行為；程式結束前必須完整 `free`，不可洩漏。
-
-### 不要修改
-
-`main.c`、`ui.c`、`ai_bridge.c`、`cJSON.c`、`Makefile`
+1. 帳目 CRUD：新增／修改／刪除／關鍵字查詢（`data/records.csv`，UTF-8、Excel 相容）。
+2. 向後相容：舊 CSV 無 `payment`／`currency` 欄時自動補「現金」／「TWD」。
+3. 分帳資料層：`split_store.py`（群組、成員、共同支出、邀請 token）。
+4. 登入 gate 與 session（Cookie、7 天、重啟失效）。
+5. 照片上傳／讀取（`data/photos/`，單張 ≤ 5MB，JPG／PNG／WebP）。
+6. 邊界測試：畸形輸入、非法日期、超大金額不得導致程式終止。
 
 ### 驗收條件
 
-- `make clean && make`：0 error、無嚴重 warning
-- 自寫測試：新增 → 修改 → 刪除 → 查詢 → 排序 → 存 CSV → 再讀回，結果一致
-- AddressSanitizer 檢查無越界／崩潰
-- Commit 訊息：`feat: 完成帳目 CRUD 與 CSV 讀寫`
-- PR 標題：`[Feature] 完成核心帳務與檔案讀寫`
+- `python3 -m py_compile web/server.py web/split_store.py` 通過。
+- API 煙霧測試：登入 → 記帳 → 查詢 → 刪除 → 分帳建立／加入／記支出，全鏈路正常。
+- `git status` 無 `data/` 個人帳目、`web/ai_config.json`、`data/user_ai/`。
 
 ---
 
-## 四、組員 B：本地 AI 串接
+## 四、組員 B：AI 端點
 
-組員 B 有**兩個分支，請先做 `feat/json-parser`，再做 `feat/ai-bridge`**。
-
-### 4.1 `feat/json-parser`（先做）
-
-**檔案**：`include/cJSON.h`、`src/cJSON.c`
-
-**要做的事**
-
-1. 擴充目前自建輕量 cJSON：
-   - 支援陣列解析
-   - 新增 `cJSON_GetArraySize` / `cJSON_GetArrayItem`（若需要）
-   - 補基本 `\uXXXX` 跳脫
-   - 強化錯誤處理：格式錯誤時回 `NULL`，不可崩潰
-2. 現有物件／字串／數字／`true`／`false`／`null` 功能不可破壞。
-
-**驗收條件**
-
-- ASan 測試：巢狀物件、陣列、跳脫字元、錯誤 JSON
-- Commit：`feat: 擴充 cJSON 陣列解析與錯誤處理`
-
-### 4.2 `feat/ai-bridge`（接著做）
-
-**檔案**：`include/ai_bridge.h`、`src/ai_bridge.c`、`Makefile`
-
-**要做的事**
-
-1. 用 `libcurl` 發送 HTTP POST 到 `AI_API_BASE_URL`（端點讀自 `config.h`），`Makefile` 加上 `-lcurl`。
-2. **自然語言記帳**：組 prompt，要求模型回純 JSON（`date`、`type`、`category`、`amount`、`note`），用 cJSON 解析後填入 `ParsedRecord`。
-3. **AI 財務健檢**：彙整各分類消費金額，請求模型產出約 150 字繁體中文分析，寫入 `out`。
-4. **離線安全機制**：
-   - Timeout 設 5 秒
-   - 連線失敗或回傳異常時印出提示、回傳 `-1`，退回手動輸入
-   - 嚴禁 segfault
-5. 若需 API Key，在 `config.example.h` 放範本設定；真 key 放本機 `config.h`，**不要提交**（`.gitignore` 已忽略）。
-
-**不要修改**
-
-`ledger.c`、`ui.c`、`main.c`
-
-**驗收條件**
-
-- `make clean && make`（含 `-lcurl`）0 error、無嚴重 warning
-- 無本地模型時，5 秒內觸發 fallback，程式存活且有提示
-- Commit：`feat: 串接本地 AI 與離線 fallback`
-- PR 標題：`[Feature] 串接本地 AI 模型與離線備援`
-
----
-
-## 五、組員 C：終端機介面與報表
-
-**分支**：`feat/ui-report`  
-**檔案**：`include/ui.h`、`src/ui.c`
+**分支**：`feat/ai-endpoints`（範例）  
+**檔案**：`web/server.py` 的 AI 處理函式、prompt 樣板
 
 ### 要做的事
 
-1. 保留現有安全輸入（`fgets` + `strtol` / `strtod`），補強：
-   - 輸入緩衝區滿的處理
-   - 尾端垃圾字元防呆
-   - **不可直接使用裸 `scanf`**
-2. 完成 `ui_print_records`：表頭、欄位對齊、收支類型顯示。
-3. 完成 `ui_print_category_chart`：
-   - 依分類支出百分比畫 ASCII 長條圖
-   - 使用傳入的 `budget` 判斷超支
-   - ANSI 顏色：80% 黃字、100% 紅字
-4. `ui_print_advice` 可加排版，但不要改函式簽章。
-
-### 不要修改
-
-`ledger.c`、`ai_bridge.c`、`cJSON.c`、`main.c`
+1. **自然語言記帳**：組 prompt 要求模型回純 JSON（date、type、category、amount、note、payment、currency），解析後回前端預覽，**確認後才入帳**。
+2. **分帳 AI 記帳**：解析付款人與分帳成員；付款人比對「精確 → 單向包含」；非法日期回退今日；無法比對的筆略過並提示。
+3. **財務健檢**：彙整各分類消費，產出約 150 字繁體中文分析。
+4. **智能問答**：以實際帳目回答自然語言提問。
+5. **逾時與離線安全**：預設逾時 60 秒；連線失敗或回傳異常時回錯誤提示、前端退回手動模式，**嚴禁崩潰**。
+6. AI 設定優先序：`data/user_ai/<帳號>.json` > 環境變數 > `web/ai_config.json`。
 
 ### 驗收條件
 
-- `make clean && make`：0 error、無嚴重 warning
-- 目視檢查長條圖與顏色
-- PR 內必須標註 **`視覺變更`**
-- Commit：`feat: 完成終端機報表與預算警告`
-- PR 標題：`[Feature] 完成終端機報表與預算超支警告`
+- 無模型端點時，所有 AI 端點回明確錯誤提示，伺服器存活、手動功能不受影響。
+- 畸形 JSON 回覆、超時、非 UTF-8 回覆皆不崩潰。
+- API 金鑰**永不 commit**（`web/ai_config.json`、`data/user_ai/` 已列入 `.gitignore`）。
+
+---
+
+## 五、組員 C：前端與 PWA
+
+**分支**：`feat/frontend-pwa`（範例）  
+**檔案**：`web/index.html`、`web/static/` 全部
+
+### 要做的事
+
+1. 響應式版面（手機優先）；Apple 淺色極簡風格、收斂 emoji。
+2. 帳目列表、總覽、月度統計、分類管理（含 emoji 圖示）、照片預覽。
+3. AI 助手 UI：解析預覽確認流程、財務健檢、智能問答；分帳 AI 記帳模態框。
+4. PWA：`manifest.webmanifest`、`sw.js`（`/api/` 永不快取）、`beforeinstallprompt` 安裝按鈕、iOS「加入主畫面」指引、standalone 安全邊距。
+5. 決策轉盤、幣別換算頁面。
+
+### 驗收條件
+
+- `node --check web/static/app.js web/static/sw.js` 通過。
+- Lighthouse（或手動）確認 PWA 可安裝：manifest 圖示齊全、SW 註冊成功。
+- 手機實測：安裝後全螢幕、無 horizontal scroll；斷線時介面可開啟。
+- PR 內標註 **`視覺變更`**（若有版面／顏色／排版改動）。
 
 ---
 
@@ -162,18 +102,19 @@
 
 ```bash
 git fetch --all
-git checkout feat/core-ledger      # 依自己負責的分支替換
+git checkout <自己負責的分支>
 # 若本機沒有該分支：
-# git checkout -b feat/core-ledger origin/feat/core-ledger
+# git checkout -b <分支名> origin/main
 ```
 
-1. **只改自己分支、只改自己負責的檔案**。
+1. **只改自己分支、只改自己負責的檔案**（跨模組先討論）。
 2. 不要直接在 `main` 開發、commit 或本地 `git merge`。
-3. 若 `main` 有更新：`git fetch` 後用 `git rebase origin/main`，或告知組長處理。
+3. 若 `main` 有更新：`git fetch` 後 `git rebase origin/main`，或告知組長處理。
 4. Commit 前 Gate Check（全部通過才能 commit）：
-   - [ ] `make clean && make`：0 error、無嚴重 warning
-   - [ ] 對應模組測試／邊界測試通過
-   - [ ] `git status`、`git diff` 無 `*.o`、`smartledger`、`data/records.csv`、`include/config.h`
+   - [ ] `python3 -m py_compile web/server.py web/split_store.py`：0 error
+   - [ ] `node --check web/static/app.js web/static/sw.js`：0 error
+   - [ ] API 煙霧測試通過（登入、記帳、分帳至少一輪）
+   - [ ] `git status`、`git diff` 無 `data/` 個人帳目、`web/ai_config.json`、`data/user_ai/`
 5. Commit 訊息：
    - 繁體中文
    - 格式：`Type: 簡短描述`（例如 `feat: 新增帳目功能`），≤ 50 字
@@ -182,7 +123,7 @@ git checkout feat/core-ledger      # 依自己負責的分支替換
    ```bash
    git push -u origin HEAD
    ```
-   開 PR，貼下方的內文模板，標註特殊變更，然後停下來等人類審查合併。
+   開 PR，貼下方內文模板，標註特殊變更，然後停下來等人類審查合併。
 
 ---
 
@@ -198,17 +139,17 @@ git checkout feat/core-ledger      # 依自己負責的分支替換
 
 【影響範圍】
 - 檔案：列出受影響檔案。
-- 模組／API：列出受影響函式或資料結構。
+- 模組／API：列出受影響端點或函式。
 
 【測試方法】
-- `make clean && make`：結果。
-- 測試指令與結果。
-- `git status` / `git diff`：無殘留執行檔與機密資訊。
+- `python3 -m py_compile`／`node --check`：結果。
+- API 煙霧測試指令與結果。
+- `git status` / `git diff`：無殘留資料檔與機密資訊。
 
-`視覺變更`（若有終端機畫面、排版或顏色改動才填）
+`視覺變更`（若有版面、排版或顏色改動才填）
 - 說明改了什麼畫面／顏色。
 
-`效能影響`（若有記憶體配置或演算法效率改動才填）
+`效能影響`（若有演算法或快取策略改動才填）
 - 說明影響。
 ````
 
@@ -219,8 +160,9 @@ Type 僅限：`[Feature]`、`[Fix]`、`[refactor]`、`[docs]`、`[test]`
 
 ## 八、重要提醒
 
-- `include/config.h` 是機密設定，已列入 `.gitignore`，**絕對不要 commit**。
-- `data/records.csv` 是個人測試資料，也不要 commit；範例用 `data/sample.csv`。
-- 三人不要同時改同一個檔案；若要跨模組整合，先開 PR 合併後再由組長統一處理 `main.c` 串接。
+- `web/ai_config.json` 與 `data/user_ai/` 含 API 金鑰，已列入 `.gitignore`，**絕對不要 commit**。
+- `data/` 下除 `sample.csv`、`categories.txt` 外皆為個人資料（已忽略），不要 commit。
+- 三人不要同時改同一個檔案；`web/server.py` 由 A 主導、B 僅改 AI 段落。
 - 任何 commit 前都要跑 Gate Check；未通過不要 commit 或開 PR。
 - 開完 PR 後停止寫入，等待組員人工審查與合併。
+- 部署到公開雲端前，確認示範帳號弱密碼風險已知悉（見 [PRODUCT_SPEC.md](PRODUCT_SPEC.md) §7）。
