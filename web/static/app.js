@@ -41,9 +41,9 @@ function applyTheme(dark, persist) {
     // 同步瀏覽器／PWA 狀態列顏色
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.content = dark ? "#000000" : "#0a84ff";
-    // 更新切換按鈕圖示
+    // 更新切換按鈕（圖示＋文字，明示目前模式）
     const btn = document.getElementById("btn-theme-toggle");
-    if (btn) btn.textContent = dark ? "☀️" : "🌙";
+    if (btn) btn.textContent = dark ? "🌙 深色模式" : "☀️ 淺色模式";
 }
 
 function toggleTheme() {

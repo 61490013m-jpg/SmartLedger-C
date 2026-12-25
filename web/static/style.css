@@ -353,11 +353,21 @@ textarea::placeholder {
     cursor: not-allowed;
 }
 
-/* 深色／淺色模式切換按鈕（圖示型） */
+/* 深色／淺色模式切換按鈕（圖示＋文字，強調色框讓它明顯） */
 .btn-theme {
-    padding: 9px 12px;
-    font-size: 1rem;
+    padding: 9px 14px;
+    font-size: 0.85rem;
+    font-weight: 600;
     line-height: 1;
+    color: var(--accent);
+    border: 1.5px solid var(--accent);
+    background: transparent;
+    white-space: nowrap;
+}
+
+.btn-theme:hover {
+    background: var(--accent);
+    color: #ffffff;
 }
 
 .btn-primary {
