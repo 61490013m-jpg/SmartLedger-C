@@ -1793,7 +1793,9 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 gid = int(parts[3])
                 if len(parts) == 4:
                     owner_key = parse_qs(parsed.query).get("owner_key", [None])[0]
-                    detail = split_store.get_group_detail(gid, owner_key)
+                    # F1：帶入匯率表，多幣別支出折算 TWD 計算分帳與結算
+                    rates, _rates_source = stats_rates()
+                    detail = split_store.get_group_detail(gid, owner_key, rates)
                     if detail is None:
                         self._send_json({"error": "Group not found"}, 404)
                     else:
@@ -2026,6 +2028,12 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 if data is None:
                     self._send_json({"error": "Invalid JSON"}, 400)
                     return
+                # F1：幣別白名單驗證（未填＝TWD；非法代碼明確退件）
+                currency = str(data.get("currency") or "").strip().upper()
+                if currency and currency not in CURRENCY_CODES:
+                    self._send_json({"error": "不支援的幣別。"}, 400)
+                    return
+                data["currency"] = currency or "TWD"
                 expense, err = split_store.add_expense(int(parts[3]), data)
                 if err:
                     self._send_json({"error": err}, 400)

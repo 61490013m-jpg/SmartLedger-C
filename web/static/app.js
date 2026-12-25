@@ -2057,11 +2057,17 @@ function renderExpenseTable() {
             ? `<button class="btn btn-sm btn-delete" onclick="deleteGroupExpense(${e.expense_id})">刪除</button>`
             : "";
         const splitNames = e.splits.map(memberName).join("、");
+        // F1：多幣別顯示——原幣別金額＋TWD 折算（後端已附 amount_twd）
+        const cur = e.currency || "TWD";
+        const amountHtml = cur === "TWD"
+            ? fmtNT(e.amount)
+            : `${e.amount.toLocaleString("zh-TW", { minimumFractionDigits: 2 })} ${cur}`
+                + `<div class="amount-twd">≈ ${fmtNT(e.amount_twd != null ? e.amount_twd : e.amount)}</div>`;
         return `
             <tr>
                 <td>${e.date}</td>
                 <td>${escapeHtml(e.category)}</td>
-                <td class="amount-cell type-expense">${fmtNT(e.amount)}</td>
+                <td class="amount-cell type-expense">${amountHtml}</td>
                 <td>${escapeHtml(memberName(e.payer_id))}</td>
                 <td>${escapeHtml(splitNames)}</td>
                 <td>${escapeHtml(e.note)}</td>
@@ -2120,6 +2126,7 @@ async function handleAddExpense(e) {
         date: document.getElementById("expense-date").value,
         category: document.getElementById("expense-category").value.trim(),
         amount: parseFloat(document.getElementById("expense-amount").value),
+        currency: document.getElementById("expense-currency").value,
         payer_id: document.getElementById("expense-payer").value,
         split_ids: splitIds,
         note: document.getElementById("expense-note").value.trim(),
