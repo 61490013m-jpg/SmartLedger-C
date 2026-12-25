@@ -604,7 +604,7 @@ function renderTable() {
             </td>
             <td>${escapeHtml(r.payment || "現金")}</td>
             <td>${escapeHtml(cur)}</td>
-            <td>${escapeHtml(r.note)}</td>
+            <td class="cell-note" title="${escapeHtml(r.note)}">${escapeHtml(r.note)}</td>
             <td>${r.photo
                 ? `<a href="/photos/${encodeURIComponent(r.photo)}" target="_blank" rel="noopener">`
                   + `<img class="record-thumb" src="/photos/${encodeURIComponent(r.photo)}" alt="帳目照片">`

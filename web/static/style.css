@@ -438,6 +438,24 @@ tbody td:nth-child(6) {
     min-width: 140px;
 }
 
+/* 帳目列表備註欄（第 8 欄）：省略號截斷，避免撐寬表格、把「操作」欄推遠 */
+#records-table tbody td.cell-note {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 110px;
+}
+
+/* 帳目列表「操作」欄固定靠右收緊，讓按鈕更容易看到 */
+#records-table tbody td:last-child,
+#records-table thead th:last-child {
+    white-space: nowrap;
+}
+
+#records-table thead th:last-child {
+    text-align: right;
+}
+
 tbody tr {
     transition: background 0.15s ease;
 }
