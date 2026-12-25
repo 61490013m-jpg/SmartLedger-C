@@ -28,7 +28,10 @@ import secrets
 from datetime import date
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SHARED_DIR = os.path.join(BASE_DIR, "data", "shared")
+# 與 server.py 一致：DATA_DIR 可用環境變數覆寫（部署到雲端時指向可持久化磁碟，
+# 例：Hugging Face Spaces 的 /data），否則分帳資料會寫進容器內部、重啟即遺失。
+DATA_DIR = os.environ.get("SMARTLEDGER_DATA_DIR") or os.path.join(BASE_DIR, "data")
+SHARED_DIR = os.path.join(DATA_DIR, "shared")
 
 GROUPS_CSV = os.path.join(SHARED_DIR, "groups.csv")
 MEMBERS_CSV = os.path.join(SHARED_DIR, "members.csv")
