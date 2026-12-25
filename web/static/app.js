@@ -39,8 +39,8 @@ let chartInstance = null;
 let autoRefreshTimer = null;
 let currentUser = null;     // 登入使用者 { username, name }
 
-// 時間區間篩選：摘要卡片、圖表與帳目列表只統計／顯示選定範圍
-let rangeFilter = { mode: "all", start: "", end: "" };
+// 時間區間篩選：摘要卡片、圖表與帳目列表只統計／顯示選定範圍（預設本月）
+let rangeFilter = { mode: "month", start: "", end: "" };
 // 分類排除：圖表佔比計算時跳過這些分類（例如排除學費只看其他）
 let excludedCats = new Set();
 // 最新一次的統計資料（供分類排除重繪圖表時重用）
