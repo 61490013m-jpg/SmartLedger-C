@@ -1,9 +1,3 @@
-# 編譯產物（錨定根目錄，避免誤匹配 SmartLedger.app 內執行檔）
-*.o
-*.exe
-*.a
-/smartledger
-
 # 個人測試資料與機密設定（依 README 規範不得提交）
 data/records.csv
 data/report.txt
@@ -13,7 +7,6 @@ data/shared/
 data/rates_cache.json
 data/wheel_options.txt
 data/photos/
-include/config.h
 web/ai_config.json
 data/user_ai/
 opencode.jsonc

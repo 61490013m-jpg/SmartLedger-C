@@ -3,7 +3,7 @@
 SmartLedger-C Web 前端伺服器。
 
 使用 Python 內建的 http.server，不需要額外安裝任何套件。
-與 C 程式共用同一份 data/records.csv，兩者可互通。
+帳目資料存於 data/records.csv（純 Python 讀寫，無外部 binary 依賴）。
 
 啟動方式：
     python3 web/server.py
@@ -16,9 +16,9 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import secrets
-import subprocess
 import sys
 import time
 import urllib.error
@@ -64,10 +64,9 @@ DEFAULT_CATEGORY_ICONS = {
     "醫療": "💊", "購物": "🛍️", "薪資": "💰", "其他": "📌",
 }
 
-# AI 設定檔：優先順序 使用者自備（需求⑤）> 環境變數 > web/ai_config.json（已 gitignore）> include/config.h（已 gitignore）
+# AI 設定檔：優先順序 使用者自備（需求⑤）> 環境變數 > web/ai_config.json（已 gitignore）
 AI_CONFIG_JSON = os.path.join(WEB_DIR, "ai_config.json")
-C_CONFIG_H = os.path.join(BASE_DIR, "include", "config.h")
-AI_TIMEOUT_DEFAULT = 60  # 推理模型需較長等待，與 C 版 config.h 的 60L 一致
+AI_TIMEOUT_DEFAULT = 60  # 推理模型需較長等待
 
 # 需求⑤：使用者自備 AI 設定（端點／金鑰／模型），依登入帳號存於
 # data/user_ai/<username>.json（已 gitignore，金鑰不會進版本庫）。
@@ -424,8 +423,7 @@ def load_ai_config(username=None):
     """讀取 AI 設定（端點、模型、金鑰、逾時）。
 
     優先順序：使用者自備設定（需求⑤，僅限有傳 username 且已設定者）
-    > 環境變數 > web/ai_config.json > include/config.h。
-    兩個檔案都已在 .gitignore 內，金鑰不會進版本庫。
+    > 環境變數 > web/ai_config.json。設定檔已在 .gitignore 內，金鑰不會進版本庫。
     """
     cfg = {
         "base_url": os.environ.get("AI_API_BASE_URL", "").strip(),
@@ -445,25 +443,6 @@ def load_ai_config(username=None):
                 cfg["timeout"] = int(j.get("timeout_seconds", AI_TIMEOUT_DEFAULT))
         except (json.JSONDecodeError, OSError, ValueError, TypeError):
             pass  # 設定檔損壞時不中斷，退回其來源
-
-    if not cfg["base_url"] and os.path.isfile(C_CONFIG_H):
-        try:
-            with open(C_CONFIG_H, "r", encoding="utf-8") as f:
-                text = f.read()
-            m = re.search(r'#define\s+AI_API_BASE_URL\s+"([^"]*)"', text)
-            if m:
-                cfg["base_url"] = m.group(1).strip()
-            m = re.search(r'#define\s+AI_MODEL_NAME\s+"([^"]*)"', text)
-            if m:
-                cfg["model"] = m.group(1).strip()
-            m = re.search(r'#define\s+AI_API_KEY\s+"([^"]*)"', text)
-            if m:
-                cfg["api_key"] = m.group(1).strip()
-            m = re.search(r"#define\s+AI_TIMEOUT_SECONDS\s+(\d+)", text)
-            if m:
-                cfg["timeout"] = int(m.group(1))
-        except OSError:
-            pass
 
     # 需求⑤：使用者自備 AI 設定優先。注意：自備端點不沿用內建金鑰，
     # 避免把內建 service 的金鑰外送到使用者指定的任意伺服器。
@@ -1044,10 +1023,9 @@ def handle_ai_query(post, records, username=None):
 
 
 # ----------------------------------------------------------------------
-# 幣別換算：核心邏輯在 C（src/currency.c），以 subprocess 呼叫 binary
+# 幣別換算：原由 C binary（src/currency.c）處理，已改以純 Python 實作，
+# 不再依賴外部 binary 與 subprocess。
 # ----------------------------------------------------------------------
-
-C_BINARY = os.path.join(BASE_DIR, "smartledger")
 
 # 與 C 版 include/currency.h 一致（順序即索引）
 CURRENCY_CODES = ["TWD", "USD", "JPY", "EUR", "CNY",
@@ -1056,34 +1034,88 @@ CURRENCY_NAMES = {"TWD": "台幣", "USD": "美元", "JPY": "日圓", "EUR": "歐
                   "CNY": "人民幣", "KRW": "韓元", "HKD": "港幣",
                   "GBP": "英鎊", "SGD": "新加坡幣", "THB": "泰銖"}
 
+RATE_API_URL = "https://open.er-api.com/v6/latest/USD"
+RATE_TIMEOUT = 5          # 秒（與 C 版一致）
+RATE_CACHE_PATH = os.path.join(DATA_DIR, "rates_cache.json")
 
-def _run_c_binary(args, timeout=10):
-    """執行 C binary 非互動模式並解析其單行 JSON 輸出。
 
-    binary 不存在、執行逾時或輸出無法解析時回傳 None（不拋例外）。
-    """
-    try:
-        proc = subprocess.run([C_BINARY] + args, capture_output=True,
-                              text=True, timeout=timeout, cwd=BASE_DIR)
-    except (OSError, subprocess.TimeoutExpired):
+def _extract_rate_table(raw_rates):
+    """從 API／快取的 rates 物件抽出 10 種支援幣別的正數匯率表。"""
+    if not isinstance(raw_rates, dict):
         return None
+    table = {}
+    for code in CURRENCY_CODES:
+        val = raw_rates.get(code)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+            table[code] = float(val)
+    return table or None
+
+
+def _fetch_rates_live():
+    """線上取得匯率表；成功回 (rates_dict, "live")，失敗回 None。"""
     try:
-        return json.loads(proc.stdout.strip())
-    except (json.JSONDecodeError, ValueError):
+        req = urllib.request.Request(
+            RATE_API_URL, headers={"User-Agent": "SmartLedger/1.0"})
+        with urllib.request.urlopen(req, timeout=RATE_TIMEOUT) as resp:
+            if resp.status < 200 or resp.status >= 300:
+                return None
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, OSError, ValueError):
         return None
+    table = _extract_rate_table(data.get("rates"))
+    if table is None:
+        return None
+    return table, "live"
+
+
+def _load_rates_cache():
+    """從本機快取檔讀取匯率表；成功回 (rates_dict, "cache")，失敗回 None。"""
+    try:
+        with open(RATE_CACHE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
+    table = _extract_rate_table(data.get("rates"))
+    if table is None:
+        return None
+    return table, "cache"
+
+
+def _save_rates_cache(rates):
+    """將匯率表寫入本機快取（線上成功後更新；失敗不影響主流程）。"""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(RATE_CACHE_PATH, "w", encoding="utf-8") as f:
+            json.dump({"rates": rates}, f)
+    except OSError:
+        pass
 
 
 def currency_rates():
-    """取得完整匯率表（USD 基準）；失敗回 {"ok": False, ...}。"""
-    result = _run_c_binary(["rates"])
-    if result is None or not result.get("ok"):
-        return {"ok": False, "error": "無法取得匯率，請稍後再試。"}
-    result["currencies"] = [
-        {"code": c, "name": CURRENCY_NAMES[c]} for c in CURRENCY_CODES]
-    return result
+    """取得完整匯率表（USD 基準）：先試線上，失敗退回本機快取。
+
+    成功回 {"ok": True, "source": "live|cache", "rates": {...}, "currencies": [...]}；
+    線上與快取皆失敗回 {"ok": False, "error": ...}。
+    """
+    result = _fetch_rates_live()
+    if result is not None:
+        rates, source = result
+        _save_rates_cache(rates)   # 線上成功時更新離線快取
+    else:
+        result = _load_rates_cache()
+        if result is None:
+            return {"ok": False, "error": "無法取得匯率，請稍後再試。"}
+        rates, source = result
+    return {
+        "ok": True,
+        "source": source,
+        "rates": rates,
+        "currencies": [
+            {"code": c, "name": CURRENCY_NAMES[c]} for c in CURRENCY_CODES],
+    }
 
 
-# 統計用匯率快取：避免每 5 秒輪詢 /api/stats 都 subprocess 呼叫 binary。
+# 統計用匯率快取：避免每 5 秒輪詢 /api/stats 都向外部 API 抓取匯率。
 # TTL 內直接用快取；超過 TTL 且重新整理失敗時，沿用舊值（離線快取兜底）。
 _RATES_CACHE = {"ts": 0.0, "rates": None}
 _RATES_TTL = 300  # 秒
@@ -1117,26 +1149,54 @@ def to_twd(amount, currency, rates):
 
 
 def currency_convert(amount, from_code, to_code):
-    """換算金額：呼叫 C binary convert 模式；失敗回 {"ok": False, ...}。"""
-    result = _run_c_binary(["convert", f"{amount}", from_code, to_code])
-    if result is None or not result.get("ok"):
-        err = "換算失敗，請稍後再試。"
-        if result is not None and result.get("error") == "unsupported_currency":
-            err = "不支援的幣別。"
-        elif result is not None and result.get("error") == "invalid_amount":
-            err = "金額格式不正確。"
-        return {"ok": False, "error": err}
-    result["from_name"] = CURRENCY_NAMES.get(from_code, from_code)
-    result["to_name"] = CURRENCY_NAMES.get(to_code, to_code)
-    return result
+    """換算金額：以 Python 實作（原 C binary convert 模式）。
+
+    先取得匯率表（線上優先、快取兜底），再經美元中換算：
+    result = amount / rates[from] * rates[to]。
+    """
+    try:
+        amount = float(amount)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "金額格式不正確。"}
+    if amount <= 0:
+        return {"ok": False, "error": "金額格式不正確。"}
+
+    from_code = str(from_code).upper()
+    to_code = str(to_code).upper()
+    if from_code not in CURRENCY_CODES or to_code not in CURRENCY_CODES:
+        return {"ok": False, "error": "不支援的幣別。"}
+
+    result = currency_rates()
+    rates = result.get("rates") if result.get("ok") else None
+    if not isinstance(rates, dict):
+        return {"ok": False, "error": "換算失敗，請稍後再試。"}
+    rate_from = rates.get(from_code)
+    rate_to = rates.get(to_code)
+    if not rate_from or not rate_to:
+        return {"ok": False, "error": "換算失敗，請稍後再試。"}
+
+    converted = amount / rate_from * rate_to
+    return {
+        "ok": True,
+        "source": result.get("source", "live"),
+        "amount": amount,
+        "from": from_code,
+        "to": to_code,
+        "result": converted,
+        "from_name": CURRENCY_NAMES.get(from_code, from_code),
+        "to_name": CURRENCY_NAMES.get(to_code, to_code),
+    }
 
 
 # ----------------------------------------------------------------------
-# 決策轉盤：核心邏輯在 C（src/wheel.c），以 subprocess 呼叫 binary
+# 決策轉盤：原由 C binary（src/wheel.c）處理，已改以純 Python 實作。
 # ----------------------------------------------------------------------
 
 WHEEL_MAX_OPTIONS = 20    # 與 C 版 include/wheel.h 一致
 WHEEL_MAX_LEN = 64        # 單一選項最長位元組數（UTF-8）
+WHEEL_OPTIONS_PATH = os.path.join(DATA_DIR, "wheel_options.txt")
+# 預設選項：未建立選項檔時使用（與 C 版一致）
+WHEEL_DEFAULTS = ["披薩", "壽司", "拉麵", "炸雞", "漢堡", "火鍋"]
 
 
 def _validate_wheel_options(options):
@@ -1162,24 +1222,49 @@ def _validate_wheel_options(options):
     return cleaned, None
 
 
-def wheel_spin(options=None):
-    """轉動決策轉盤：呼叫 C binary spin 模式。
+def _load_wheel_options():
+    """讀取轉盤選項：選項檔存在且非空則用之，否則回預設選項。"""
+    options = []
+    try:
+        with open(WHEEL_OPTIONS_PATH, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                if len(options) >= WHEEL_MAX_OPTIONS:
+                    break
+                options.append(line)
+    except OSError:
+        pass
+    return options or list(WHEEL_DEFAULTS)
 
-    options 為 None 時使用已儲存／預設選項；否則使用傳入選項。
+
+def wheel_spin(options=None):
+    """轉動決策轉盤：隨機選出一個選項（原 C binary spin 模式）。
+
+    options 為 None（或空）時使用已儲存／預設選項；否則使用傳入選項。
     """
-    args = ["spin"]
     if options:
-        args.append("|".join(options))
-    result = _run_c_binary(args)
-    if result is None or not result.get("ok"):
-        return {"ok": False, "error": "轉盤失敗，請稍後再試。"}
-    return result
+        cleaned, err = _validate_wheel_options(options)
+        if err:
+            return {"ok": False, "error": err}
+        opts = cleaned
+    else:
+        opts = _load_wheel_options()
+
+    if not opts:
+        return {"ok": False, "error": "轉盤選項不可為空。"}
+    return {"ok": True, "winner": random.choice(opts), "options": opts}
 
 
 def wheel_save_options(options):
-    """儲存轉盤選項至 data/wheel_options.txt（C binary save_options 模式）。"""
-    result = _run_c_binary(["save_options", "|".join(options)])
-    if result is None or not result.get("ok"):
+    """儲存轉盤選項至 data/wheel_options.txt（原 C binary save_options 模式）。"""
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(WHEEL_OPTIONS_PATH, "w", encoding="utf-8") as f:
+            for o in options:
+                f.write(f"{o}\n")
+    except OSError:
         return {"ok": False, "error": "儲存選項失敗，請稍後再試。"}
     return {"ok": True, "count": len(options)}
 
@@ -1430,12 +1515,12 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json(load_categories())
             return
 
-        # API：幣別匯率表（C binary rates 模式，含離線快取 fallback）
+        # API：幣別匯率表（含離線快取 fallback）
         if path == "/api/rates":
             self._send_json(currency_rates())
             return
 
-        # API：取得轉盤目前選項（C binary spin 模式，僅取選項清單）
+        # API：取得轉盤目前選項（僅取選項清單）
         if path == "/api/wheel":
             result = wheel_spin()
             if not result.get("ok"):
@@ -1592,7 +1677,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
                                             self._session_username()))
             return
 
-        # API：幣別換算（C binary convert 模式）
+        # API：幣別換算
         if parsed.path == "/api/convert":
             data = self._read_body()
             if data is None:
@@ -1614,7 +1699,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json(currency_convert(amount, from_code, to_code))
             return
 
-        # API：轉動決策轉盤（C binary spin 模式；可帶自訂選項）
+        # API：轉動決策轉盤（可帶自訂選項）
         if parsed.path == "/api/wheel/spin":
             data = self._read_body()
             if data is None:
@@ -1629,7 +1714,7 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json(wheel_spin(options))
             return
 
-        # API：儲存轉盤選項（C binary save_options 模式）
+        # API：儲存轉盤選項
         if parsed.path == "/api/wheel/options":
             data = self._read_body()
             if data is None:
