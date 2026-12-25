@@ -216,6 +216,12 @@ main {
     gap: 20px;
 }
 
+/* grid item 預設 min-width:auto 會被寬表格撐破（水平溢出、圖表被推離可視區）；
+   改 min-width:0 讓表格在 .table-wrapper 內部滾動 */
+main > * {
+    min-width: 0;
+}
+
 @media (max-width: 900px) {
     main {
         grid-template-columns: 1fr;
