@@ -31,6 +31,8 @@ const CATEGORY_ICON_PALETTE = [
 
 let allRecords = [];
 let categories = [];
+// 批次刪除：目前勾選選取中的帳目 ID（renderTable 會依可視列表修剪）
+let selectedIds = new Set();
 let categoryIcons = {};     // 分類名 → emoji（後端已合併預設與自訂）
 let selectedNewIcon = "";   // 新增分類表單目前選中的圖示
 let chartInstance = null;
@@ -73,6 +75,25 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("record-form").addEventListener("submit", handleSubmit);
     document.getElementById("search-input").addEventListener("input", renderTable);
     document.getElementById("budget-input").addEventListener("input", updateBudgetWarning);
+
+    // 綁定事件：批次刪除（全選＋勾選＋刪除選取）
+    document.getElementById("btn-batch-delete").addEventListener("click", bulkDeleteRecords);
+    document.getElementById("check-all").addEventListener("change", (e) => {
+        if (e.target.checked) {
+            getVisibleRecords().forEach(r => selectedIds.add(r.id));
+        } else {
+            selectedIds.clear();
+        }
+        renderTable();
+    });
+    // 表格內勾選框用事件委派處理（列會隨過濾重繪，不能逐列綁定）
+    document.getElementById("records-body").addEventListener("change", (e) => {
+        if (!e.target.classList.contains("record-check")) return;
+        const id = parseInt(e.target.dataset.id, 10);
+        if (e.target.checked) selectedIds.add(id);
+        else selectedIds.delete(id);
+        updateBulkBar();
+    });
 
     // 綁定事件：需求⑥ 帳目照片（拍照／上傳／移除）
     document.getElementById("btn-photo-camera").addEventListener("click", () => {
@@ -519,10 +540,9 @@ function setRefreshStatus() {
 // 渲染：帳目列表
 // ----------------------------------------------------------------------
 
-function renderTable() {
+// 套用時間區間＋關鍵字過濾與排序（總覽表格與「全選」共用同一結果）
+function getVisibleRecords() {
     const keyword = document.getElementById("search-input").value.trim().toLowerCase();
-    const tbody = document.getElementById("records-body");
-    const emptyState = document.getElementById("empty-state");
 
     // 先依時間區間過濾，再套用關鍵字搜尋
     let filtered = filteredRecords();
@@ -537,16 +557,30 @@ function renderTable() {
     }
 
     // 排序：日期新的在最上面；同日期以 ID（較新建立的）優先
-    filtered = [...filtered].sort((a, b) =>
+    return [...filtered].sort((a, b) =>
         b.date.localeCompare(a.date) || b.id - a.id
     );
+}
+
+function renderTable() {
+    const filtered = getVisibleRecords();
+    const tbody = document.getElementById("records-body");
+    const emptyState = document.getElementById("empty-state");
 
     if (filtered.length === 0) {
         tbody.innerHTML = "";
         emptyState.style.display = "block";
+        selectedIds.clear();   // 列表空時沒有可勾取的項目
+        updateBulkBar();
         return;
     }
     emptyState.style.display = "none";
+
+    // 批次選取修剪：只保留仍存在于目前列表的勾選（避免過濾後誤刪）
+    const visibleIds = new Set(filtered.map(r => r.id));
+    for (const id of [...selectedIds]) {
+        if (!visibleIds.has(id)) selectedIds.delete(id);
+    }
 
     tbody.innerHTML = filtered.map(r => {
         const cur = r.currency || "TWD";
@@ -558,7 +592,7 @@ function renderTable() {
             : "";
         return `
         <tr>
-            <td>${r.id}</td>
+            <td class="col-check"><input type="checkbox" class="record-check" data-id="${r.id}" aria-label="選取這筆帳目"${selectedIds.has(r.id) ? " checked" : ""}></td>
             <td>${r.date}</td>
             <td class="${r.type === 1 ? 'type-income' : 'type-expense'}">
                 ${r.type === 1 ? '收入' : '支出'}
@@ -583,6 +617,48 @@ function renderTable() {
         </tr>
     `;
     }).join("");
+
+    updateBulkBar();
+}
+
+// 同步「全選」核取框與「刪除選取」按鈕狀態
+function updateBulkBar() {
+    const btn = document.getElementById("btn-batch-delete");
+    const checkAll = document.getElementById("check-all");
+    const n = selectedIds.size;
+    btn.style.display = n > 0 ? "inline-block" : "none";
+    btn.textContent = `刪除選取（${n}）`;
+
+    const visible = getVisibleRecords();
+    const visibleSelected = visible.filter(r => selectedIds.has(r.id)).length;
+    checkAll.checked = visible.length > 0 && visibleSelected === visible.length;
+    checkAll.indeterminate = visibleSelected > 0 && visibleSelected < visible.length;
+}
+
+// 批次刪除：一次刪除所有勾選的帳目
+async function bulkDeleteRecords() {
+    if (!selectedIds.size) return;
+    const n = selectedIds.size;
+    if (!confirm(`確定要刪除選取的 ${n} 筆帳目？此操作無法復原。`)) return;
+
+    try {
+        const res = await fetch(`${API_BASE}/records`, {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ ids: [...selectedIds] }),
+        });
+        const data = await res.json().catch(() => null);
+        if (res.ok) {
+            selectedIds.clear();
+            await loadRecords();
+            await loadStats();
+        } else {
+            alert((data && data.error) || "批次刪除失敗。");
+        }
+    } catch (err) {
+        console.error("批次刪除失敗：", err);
+        alert("批次刪除失敗，請確認伺服器是否運行中。");
+    }
 }
 
 function updateDashboard(stats) {
@@ -1010,7 +1086,16 @@ async function handleImportFile(event) {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ csv: text }),
         });
-        const data = await res.json();
+        // 先讀文字再解析 JSON：伺服器回非 JSON 回應（例如舊版程式、404 頁面）
+        // 時給出明確提示，不會落入 catch 的模糊錯誤
+        const raw = await res.text();
+        let data;
+        try {
+            data = JSON.parse(raw);
+        } catch {
+            status.textContent = `伺服器回應異常（HTTP ${res.status}），請重新整理頁面（Ctrl/Cmd+Shift+R）後再試。`;
+            return;
+        }
         if (!res.ok) {
             status.textContent = `預覽失敗：${data.error || "未知錯誤"}`;
             return;
@@ -1025,7 +1110,7 @@ async function handleImportFile(event) {
         renderImportPreview(file.name, data);
     } catch (err) {
         console.error("CSV 匯入預覽失敗：", err);
-        status.textContent = "預覽失敗，請確認檔案格式。";
+        status.textContent = `預覽失敗：${err && err.message ? err.message : err}`;
     }
 }
 
@@ -1082,7 +1167,14 @@ async function confirmImport() {
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ records: importPending }),
         });
-        const data = await res.json();
+        const raw = await res.text();
+        let data;
+        try {
+            data = JSON.parse(raw);
+        } catch {
+            status.textContent = `伺服器回應異常（HTTP ${res.status}），請重新整理頁面後再試。`;
+            return;
+        }
         if (res.ok) {
             status.textContent = `匯入完成：新增 ${data.imported} 筆。`;
             importPending = null;
@@ -1094,7 +1186,7 @@ async function confirmImport() {
         }
     } catch (err) {
         console.error("CSV 匯入確認失敗：", err);
-        status.textContent = "匯入失敗，請確認伺服器是否運行中。";
+        status.textContent = `匯入失敗：${err && err.message ? err.message : err}`;
     }
 }
 
@@ -1532,12 +1624,26 @@ function openModal(record = null) {
         document.getElementById("form-payment").value = record.payment || "現金";
         document.getElementById("form-currency").value = record.currency || "TWD";
         document.getElementById("form-note").value = record.note;
+        // 時間戳顯示：編輯既有帳目時呈現新增／上次編輯時間（舊資料可能無記錄）
+        const tsEl = document.getElementById("record-timestamps");
+        const created = record.created_at || "";
+        const updated = record.updated_at || "";
+        if (created || updated) {
+            const parts = [];
+            if (created) parts.push(`新增時間：${created}`);
+            if (updated) parts.push(`上次編輯：${updated}`);
+            tsEl.textContent = parts.join("｜");
+            tsEl.style.display = "block";
+        } else {
+            tsEl.style.display = "none";
+        }
     } else {
         title.textContent = "新增帳目";
         // 預設日期為今天
         document.getElementById("form-date").value = new Date().toISOString().split("T")[0];
         document.getElementById("form-payment").value = "現金";
         document.getElementById("form-currency").value = "TWD";
+        document.getElementById("record-timestamps").style.display = "none";
     }
 
     modal.style.display = "flex";

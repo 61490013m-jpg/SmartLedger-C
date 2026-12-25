@@ -89,6 +89,7 @@
                     <h2>帳目列表</h2>
                     <div class="panel-actions">
                         <input type="text" id="search-input" placeholder="搜尋關鍵字...">
+                        <button id="btn-batch-delete" class="btn btn-danger" style="display:none;">刪除選取</button>
                         <button id="btn-add" class="btn btn-primary">新增</button>
                     </div>
                 </div>
@@ -96,7 +97,7 @@
                     <table id="records-table">
                         <thead>
                             <tr>
-                                <th>ID</th>
+                                <th class="col-check"><input type="checkbox" id="check-all" aria-label="全選"></th>
                                 <th>日期</th>
                                 <th>類型</th>
                                 <th>分類</th>
@@ -517,6 +518,8 @@
                         <button type="button" class="btn btn-sm btn-delete" id="btn-photo-remove">移除照片</button>
                     </div>
                 </div>
+                <!-- 時間戳：僅編輯既有帳目時顯示（新增帳目尚無時間記錄） -->
+                <p class="record-timestamps" id="record-timestamps" style="display:none;"></p>
                 <div class="form-actions">
                     <button type="button" class="btn" id="btn-cancel">取消</button>
                     <button type="submit" class="btn btn-primary">儲存</button>
