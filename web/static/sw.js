@@ -6,13 +6,14 @@
  *  - 頁面導航：network-first，離線時 fallback 到快取的首页
  */
 
-const CACHE_NAME = "smartledger-v7";
+const CACHE_NAME = "smartledger-v8";
 
 // 安裝時預快取 App shell
 const PRECACHE_URLS = [
     "/",
     "/static/style.css",
     "/static/app.js",
+    "/static/theme.js",
     "/manifest.webmanifest",
     "/static/icons/icon-192.png",
     "/static/icons/icon-512.png",
