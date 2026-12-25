@@ -1,0 +1,32 @@
+{
+    "name": "SmartLedger 智慧記帳本",
+    "short_name": "SmartLedger",
+    "description": "智慧記帳本：記帳、統計圖表、AI 智能記帳與分帳，可安裝至手機主畫面。",
+    "lang": "zh-Hant",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "orientation": "portrait",
+    "background_color": "#f5f5f7",
+    "theme_color": "#0a84ff",
+    "icons": [
+        {
+            "src": "/static/icons/icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "/static/icons/icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "any"
+        },
+        {
+            "src": "/static/icons/icon-maskable-512.png",
+            "sizes": "512x512",
+            "type": "image/png",
+            "purpose": "maskable"
+        }
+    ]
+}

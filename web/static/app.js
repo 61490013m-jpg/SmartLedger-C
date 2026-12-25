@@ -2324,3 +2324,52 @@ async function copyShareLink() {
         setTimeout(() => { btn.textContent = "複製"; }, 1500);
     }
 }
+
+// ======================================================================
+// PWA：Service Worker 註冊與安裝提示
+// ======================================================================
+
+// 註冊 Service Worker（僅在安全情境：HTTPS 或 localhost）
+if ("serviceWorker" in navigator
+        && (location.protocol === "https:" || location.hostname === "localhost"
+            || location.hostname === "127.0.0.1")) {
+    window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/sw.js").catch((err) => {
+            console.warn("Service Worker 註冊失敗：", err);
+        });
+    });
+}
+
+// 安裝提示：瀏覽器觸發 beforeinstallprompt 時顯示「安裝 App」按鈕
+// （iOS Safari 不支援此事件，使用者需手動加入主畫面）
+let installPromptEvent = null;
+
+window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();               // 阻止瀏覽器自帶提示，改由自己的按鈕觸發
+    installPromptEvent = e;
+    const btn = document.getElementById("btn-install");
+    if (btn) btn.style.display = "";
+});
+
+// 已安裝（standalone 模式）時隱藏按鈕
+window.addEventListener("appinstalled", () => {
+    installPromptEvent = null;
+    const btn = document.getElementById("btn-install");
+    if (btn) btn.style.display = "none";
+});
+
+document.addEventListener("DOMContentLoaded", () => {
+    const btn = document.getElementById("btn-install");
+    if (!btn) return;
+    // 事件可能早於 DOM 就緒觸發，補一次顯示檢查
+    if (installPromptEvent) btn.style.display = "";
+    btn.addEventListener("click", async () => {
+        if (!installPromptEvent) return;
+        installPromptEvent.prompt();
+        const choice = await installPromptEvent.userChoice;
+        if (choice.outcome === "accepted") {
+            btn.style.display = "none";
+        }
+        installPromptEvent = null;
+    });
+});

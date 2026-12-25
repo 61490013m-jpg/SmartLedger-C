@@ -1454,8 +1454,10 @@ class LedgerHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        # 登入 Gate：除登入頁與靜態資源外，所有路由都需要有效 session
-        if path != "/login" and not path.startswith("/static/"):
+        # 登入 Gate：除登入頁、靜態資源與 PWA 資源（manifest／service worker）外，
+        # 所有路由都需要有效 session
+        if (path != "/login" and not path.startswith("/static/")
+                and path not in ("/manifest.webmanifest", "/sw.js")):
             if not self._require_session():
                 return
 
@@ -1600,6 +1602,18 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_file(
                 os.path.join(WEB_DIR, "templates", "join.html"),
                 "text/html; charset=utf-8")
+            return
+
+        # PWA：manifest 與 service worker 需挂在根路徑（scope 才涵蓋全站）
+        if path == "/manifest.webmanifest":
+            self._send_file(
+                os.path.join(WEB_DIR, "static", "manifest.webmanifest"),
+                "application/manifest+json; charset=utf-8")
+            return
+        if path == "/sw.js":
+            self._send_file(
+                os.path.join(WEB_DIR, "static", "sw.js"),
+                "application/javascript; charset=utf-8")
             return
 
         # 靜態檔案
@@ -2116,6 +2130,8 @@ class LedgerHandler(BaseHTTPRequestHandler):
             return "application/javascript; charset=utf-8"
         if path.endswith(".json"):
             return "application/json; charset=utf-8"
+        if path.endswith(".webmanifest"):
+            return "application/manifest+json; charset=utf-8"
         if path.endswith(".png"):
             return "image/png"
         if path.endswith(".svg"):
