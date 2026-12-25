@@ -1125,8 +1125,7 @@ function renderImportErrors(errors) {
 function renderImportPreview(name, data) {
     const preview = document.getElementById("import-preview");
     const rows = data.records.slice(0, 20);   // 只顯示前 20 筆
-    const html = []
-        + `<strong>檔案：</strong>${escapeHtml(name)}<br>`
+    let html = `<strong>檔案：</strong>${escapeHtml(name)}<br>`
         + `<strong>合法資料：</strong>${data.valid_count} 筆`
         + (data.error_count ? `（<span style="color:#c0392b;">${data.error_count} 筆將被跳過</span>）` : "")
         + "<br><table style=\"width:100%;border-collapse:collapse;font-size:.85rem;\">"
@@ -1143,17 +1142,17 @@ function renderImportPreview(name, data) {
             + "</tr>").join("")
         + "</tbody></table>";
     if (data.valid_count > rows.length) {
-        html.push(`<p class="hint">……另有 ${data.valid_count - rows.length} 筆未顯示。</p>`);
+        html += `<p class="hint">……另有 ${data.valid_count - rows.length} 筆未顯示。</p>`;
     }
     if (data.errors && data.errors.length) {
-        html.push("<p class=\"hint\" style=\"color:#c0392b;\">錯誤範例："
-            + data.errors.slice(0, 5).map(e => escapeHtml(e)).join("；") + "</p>");
+        html += "<p class=\"hint\" style=\"color:#c0392b;\">錯誤範例："
+            + data.errors.slice(0, 5).map(e => escapeHtml(e)).join("；") + "</p>";
     }
-    html.push(`<div class="ai-row ai-row-actions">`
+    html += `<div class="ai-row ai-row-actions">`
         + `<button type="button" class="btn btn-primary" id="btn-import-confirm">確認匯入 ${data.valid_count} 筆</button>`
-        + `</div>`);
+        + `</div>`;
     preview.style.display = "block";
-    preview.innerHTML = html.join("");
+    preview.innerHTML = html;
     document.getElementById("btn-import-confirm").addEventListener("click", confirmImport);
 }
 
