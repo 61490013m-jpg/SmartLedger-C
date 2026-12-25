@@ -201,6 +201,35 @@
                 <p class="hint">點擊「匯出報表」會彙整總覽、月度統計與分類支出，同步寫入 <code>data/report.txt</code>（與 C 版相同路徑）。</p>
                 <pre class="report-preview" id="report-preview">尚未匯出。點「匯出報表」產生報表預覽。</pre>
             </section>
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>CSV 匯出</h2>
+                    <div class="panel-actions">
+                        <button id="btn-export-csv" class="btn btn-primary">匯出 CSV</button>
+                    </div>
+                </div>
+                <p class="hint">將帳目匯出為 CSV（UTF-8 BOM，Excel 開啟中文不亂碼），欄位相容現有 9 欄格式；可留空＝全部、或選時間區間。</p>
+                <div class="form-group">
+                    <label>時間區間（可留空）</label>
+                    <div>
+                        <input type="date" id="export-start" class="range-input" aria-label="匯出起始日期">
+                        <span>～</span>
+                        <input type="date" id="export-end" class="range-input" aria-label="匯出結束日期">
+                    </div>
+                </div>
+            </section>
+            <section class="panel">
+                <div class="panel-header">
+                    <h2>CSV 匯入</h2>
+                    <div class="panel-actions">
+                        <button id="btn-import-pick" class="btn btn-primary">選擇 CSV 檔案</button>
+                        <input type="file" id="import-file" accept=".csv,text/csv" style="display:none;">
+                    </div>
+                </div>
+                <p class="hint">匯入 CSV（表頭需含 <code>date,type,category,amount</code>，可附 note／payment／currency）。先預覽比對驗證結果，確認後才寫入；匯入資料一律重新配號，不與既有帳目 ID 衝突。照片欄不匯入。</p>
+                <div class="ai-preview" id="import-preview" style="display:none;"></div>
+                <p class="ai-status" id="import-status"></p>
+            </section>
         </div><!-- /page-report -->
 
         <!-- 分頁五：AI 助手（財務健檢＋智慧問答） -->

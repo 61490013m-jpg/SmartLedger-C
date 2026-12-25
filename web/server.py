@@ -14,6 +14,7 @@ import base64
 import csv
 import hashlib
 import hmac
+import io
 import json
 import os
 import random
@@ -315,6 +316,136 @@ def next_id(records):
     if not records:
         return 1
     return max(r["id"] for r in records) + 1
+
+
+# ----------------------------------------------------------------------
+# F2：CSV 匯入匯出（相容現有 9 欄格式、零第三方套件）
+#
+# 匯出：UTF-8 BOM 開頭，Excel 直接開啟中文不亂碼；可選時間區間篩選。
+# 匯入：前端讀檔送文字 → 後端解析驗證（預覽比對，不落盤）→
+#       使用者確認後寫入，ID 一律重新配號（避免與既有帳目衝突）。
+# ----------------------------------------------------------------------
+
+RECORD_EXPORT_FIELDS = ["id", "date", "type", "category", "amount",
+                        "note", "payment", "currency", "photo"]
+
+# 單次匯入上限（避免超大檔案佔滿伺服器記憶體／磁碟）
+MAX_IMPORT_ROWS = 5000
+
+# 匯入時可接受的「類型」寫法（相容舊格式 0/1 與中英文）
+IMPORT_TYPE_ALIASES = {
+    "1": 1, "0": 0,
+    "income": 1, "expense": 0,
+    "收入": 1, "支出": 0,
+}
+
+
+def build_records_csv(records):
+    """產生匯出用 CSV 文字（含 UTF-8 BOM，Excel 中文不亂碼）。"""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    writer.writerow(RECORD_EXPORT_FIELDS)
+    for r in records:
+        writer.writerow([
+            r["id"],
+            r["date"],
+            r["type"],
+            r["category"],
+            f"{r['amount']:.2f}",
+            r.get("note", ""),
+            r.get("payment", "現金"),
+            r.get("currency", "TWD"),
+            r.get("photo", ""),
+        ])
+    return "\ufeff" + buf.getvalue()
+
+
+def _valid_date(text):
+    """檢查 YYYY-MM-DD 日期格式（含合法曆法），回傳字串或 None。"""
+    text = str(text or "").strip()
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", text):
+        return None
+    try:
+        date.fromisoformat(text)
+    except ValueError:
+        return None
+    return text
+
+
+def validate_import_row(row):
+    """驗證單筆匯入資料，回傳 (帳目欄位字典, None) 或 (None, 錯誤訊息)。
+
+    row 為 DictReader 解析出的列（key 已正規化為小寫）。
+    photo 欄不匯入（照片檔無法隨 CSV 一起匯入），一律留空。
+    """
+    d = _valid_date(row.get("date"))
+    if d is None:
+        return None, "日期格式須為 YYYY-MM-DD"
+
+    type_raw = str(row.get("type", "")).strip().lower()
+    if type_raw not in IMPORT_TYPE_ALIASES:
+        return None, "類型須為 0（支出）／1（收入）"
+
+    category = str(row.get("category", "")).strip() or "其他"
+
+    try:
+        amount = float(str(row.get("amount", "")).strip())
+    except (TypeError, ValueError):
+        return None, "金額須為數字"
+    if amount <= 0:
+        return None, "金額須為正數"
+
+    return {
+        "date": d,
+        "type": IMPORT_TYPE_ALIASES[type_raw],
+        "category": category[:32],
+        "amount": amount,
+        "note": str(row.get("note", "") or "").strip()[:100],
+        "payment": normalize_payment(row.get("payment", "")),
+        "currency": normalize_currency(row.get("currency", "")),
+        "photo": "",
+    }, None
+
+
+def parse_import_csv(text):
+    """解析匯入 CSV 文字，回傳 (合法列清單, 錯誤清單)。
+
+    - 自動移除 UTF-8 BOM；表頭欄位名稱不分大小寫、忽略前後空白。
+    - 每列錯誤只標記該列（附行號），不中斷整體解析。
+    - 超過 MAX_IMPORT_ROWS 的列直接拒絕。
+    """
+    text = str(text or "").lstrip("\ufeff")
+    if not text.strip():
+        return [], ["檔案是空的"]
+
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames:
+        return [], ["缺少表頭列（須含 id,date,type,category,amount,...）"]
+
+    # 表頭正規化：小寫＋去空白，建立「原欄名 → 正規欄名」對照
+    colmap = {}
+    for name in reader.fieldnames:
+        key = str(name or "").strip().lower()
+        if key in ("date", "type", "category", "amount", "note",
+                   "payment", "currency"):
+            colmap[name] = key
+
+    rows, errors = [], []
+    for line_no, raw in enumerate(reader, start=2):
+        if len(rows) + len(errors) >= MAX_IMPORT_ROWS:
+            errors.append(f"第 {line_no} 列：超過單次匯入上限 {MAX_IMPORT_ROWS} 筆，已忽略")
+            continue
+        row = {}
+        for orig, key in colmap.items():
+            value = raw.get(orig)
+            row[key] = value.strip() if isinstance(value, str) else (value or "")
+        rec, err = validate_import_row(row)
+        if err:
+            errors.append(f"第 {line_no} 列：{err}")
+        else:
+            rows.append(rec)
+    return rows, errors
+
 
 
 # ----------------------------------------------------------------------
@@ -1721,6 +1852,34 @@ class LedgerHandler(BaseHTTPRequestHandler):
             self._send_json(load_records(self._session_username()))
             return
 
+        # API：CSV 匯出（F2，可選 ?start=YYYY-MM-DD&end=YYYY-MM-DD 區間篩選；
+        # UTF-8 BOM＋attachment，Excel 開啟中文不亂碼）
+        if path == "/api/records/export":
+            username = self._session_username()
+            qs = parse_qs(parsed.query)
+            start = (qs.get("start", [None])[0] or "").strip() or None
+            end = (qs.get("end", [None])[0] or "").strip() or None
+            for label, value in (("start", start), ("end", end)):
+                if value and _valid_date(value) is None:
+                    self._send_json({"error": f"{label} 須為 YYYY-MM-DD 格式"}, 400)
+                    return
+            records = [r for r in load_records(username)
+                       if (not start or r["date"] >= start)
+                       and (not end or r["date"] <= end)]
+            body = build_records_csv(records).encode("utf-8")
+            fname = f"smartledger_{_safe_username(username)}"
+            if start or end:
+                fname += f"_{start or 'all'}_{end or 'all'}"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition",
+                             f'attachment; filename="{fname}.csv"')
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         # API：取得統計資料（給圖表用）；可帶 ?start=YYYY-MM-DD&end=YYYY-MM-DD 篩選區間
         if path == "/api/stats":
             qs = parse_qs(parsed.query)
@@ -2040,6 +2199,60 @@ class LedgerHandler(BaseHTTPRequestHandler):
                     return
                 self._send_json({"ok": True, "expense": expense}, 201)
                 return
+
+        # ===== F2：CSV 匯入（預覽比對 → 確認後寫入，ID 重新配號） =====
+
+        # 匯入預覽：body {"csv": "<檔案文字>"}；只解析驗證、不落盤
+        if parsed.path == "/api/records/import/preview":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            text = data.get("csv", "")
+            if not isinstance(text, str) or not text.strip():
+                self._send_json({"error": "缺少 CSV 內容。"}, 400)
+                return
+            if len(text) > 4 * 1024 * 1024:   # 4MB 上限，避免超大檔案
+                self._send_json({"error": "檔案過大（上限 4MB）。"}, 400)
+                return
+            rows, errors = parse_import_csv(text)
+            self._send_json({"ok": True,
+                             "valid_count": len(rows),
+                             "error_count": len(errors),
+                             "records": rows,
+                             "errors": errors[:200]})
+            return
+
+        # 匯入確認：body {"records": [...]}；每筆重新驗證＋重新配號後寫入
+        if parsed.path == "/api/records/import/confirm":
+            data = self._read_body()
+            if data is None:
+                self._send_json({"error": "Invalid JSON"}, 400)
+                return
+            incoming = data.get("records")
+            if not isinstance(incoming, list) or not incoming:
+                self._send_json({"error": "沒有可匯入的資料。"}, 400)
+                return
+            username = self._session_username()
+            records = load_records(username)
+            nid = next_id(records)   # 避開 ID 衝突：一律由最大流水號 +1 起算
+            imported = 0
+            for row in incoming[:MAX_IMPORT_ROWS]:
+                if not isinstance(row, dict):
+                    continue
+                rec, err = validate_import_row(row)
+                if err:
+                    continue
+                rec["id"] = nid
+                records.append(rec)
+                nid += 1
+                imported += 1
+            if not imported:
+                self._send_json({"error": "沒有通過驗證的資料。"}, 400)
+                return
+            save_records(records, username)
+            self._send_json({"ok": True, "imported": imported}, 201)
+            return
 
         if parsed.path != "/api/records":
             self.send_error(404, "Not found")
