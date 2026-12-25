@@ -72,7 +72,7 @@
             <button class="tab active" data-tab="overview">帳目總覽</button>
             <button class="tab" data-tab="monthly">月度統計</button>
             <button class="tab" data-tab="categories">分類管理</button>
-            <button class="tab" data-tab="report">報表匯出</button>
+            <button class="tab" data-tab="report">檔案匯出／匯入</button>
             <button class="tab" data-tab="advice">AI 助手</button>
             <button class="tab" data-tab="currency">幣別換算</button>
             <button class="tab" data-tab="wheel">決策轉盤</button>
@@ -190,7 +190,7 @@
             </section>
         </div><!-- /page-categories -->
 
-        <!-- 分頁四：報表匯出 -->
+        <!-- 分頁四：檔案匯出／匯入（文字報表＋CSV 匯出＋CSV 匯入） -->
         <div class="tab-page" id="page-report" style="display:none;">
             <section class="panel">
                 <div class="panel-header">
@@ -209,7 +209,7 @@
                         <button id="btn-export-csv" class="btn btn-primary">匯出 CSV</button>
                     </div>
                 </div>
-                <p class="hint">將帳目匯出為 CSV（UTF-8 BOM，Excel 開啟中文不亂碼），欄位相容現有 9 欄格式；可留空＝全部、或選時間區間。</p>
+                <p class="hint">將帳目匯出為 CSV（UTF-8 BOM，Excel 開啟中文不亂碼），含建立／編輯時間戳共 11 欄，可直接再匯入；可留空＝全部、或選時間區間。</p>
                 <div class="form-group">
                     <label>時間區間（可留空）</label>
                     <div>

@@ -116,7 +116,10 @@ Service Worker 採用「背景更新」策略：新版本載入後，**下次重
 - **帳目列表**：依日期**新到舊**排序，可輸入關鍵字搜尋（備註、分類等）。
 - **帳目總覽**：顯示收入、支出、結餘與各分類佔比。
 - **月度統計**：依月份檢視收支統計，並可設定**統計區間**篩選。
-- **報表匯出**：產生文字報表（存於 `data/report.txt`）。
+- **檔案匯出／匯入**（分頁）：
+  - **報表匯出**：產生文字報表（存於 `data/report.txt`）。
+  - **CSV 匯出**：帳目匯出為 CSV（UTF-8 BOM，含時間戳共 11 欄），可選時間區間。
+  - **CSV 匯入**：先預覽比對驗證、確認後才寫入；ID 一律重新配號；照片欄不匯入。
 
 ### 3.4 帳目照片
 
@@ -279,8 +282,9 @@ data/
 - 各帳號帳目 `records/<帳號>.csv` 為 UTF-8 編碼，可用 Excel、Numbers、
   Google Sheets 直接開啟。
 - 手動編輯 CSV 時請保持欄位順序：
-  `id,date,type,category,amount,note,payment,currency,photo`
-  （舊檔若無 `payment`／`currency` 欄，程式會自動補「現金」／「TWD」）。
+  `id,date,type,category,amount,note,payment,currency,photo,created_at,updated_at`
+  （舊檔若無 `payment`／`currency` 欄，程式會自動補「現金」／「TWD」；
+  無 `created_at`／`updated_at` 欄則預設空值。）
 
 ---
 
