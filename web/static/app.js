@@ -103,6 +103,13 @@ document.addEventListener("DOMContentLoaded", async () => {
     // 綁定事件：報表
     document.getElementById("btn-export-report").addEventListener("click", exportReport);
 
+    // 綁定事件：F2 CSV 匯出匯入
+    document.getElementById("btn-export-csv").addEventListener("click", exportCsv);
+    document.getElementById("btn-import-pick").addEventListener("click", () => {
+        document.getElementById("import-file").click();
+    });
+    document.getElementById("import-file").addEventListener("change", handleImportFile);
+
     // 綁定事件：AI 財務健檢
     document.getElementById("btn-ai-advice").addEventListener("click", handleAiAdvice);
 
@@ -945,8 +952,151 @@ async function exportReport() {
 }
 
 // ----------------------------------------------------------------------
-// AI 智能記帳（呼叫 /api/ai-parse，批量解析後預覽確認新增）
+// F2：CSV 匯出匯入（預覽比對 → 確認後寫入，ID 由後端重新配號）
 // ----------------------------------------------------------------------
+
+let importPending = null;   // 待確認寫入的合法帳目清單
+
+async function exportCsv() {
+    const start = document.getElementById("export-start").value;
+    const end = document.getElementById("export-end").value;
+    if (start && end && start > end) {
+        alert("起始日期不可以晚於結束日期。");
+        return;
+    }
+    const params = [];
+    if (start) params.push("start=" + encodeURIComponent(start));
+    if (end) params.push("end=" + encodeURIComponent(end));
+    const url = `${API_BASE}/records/export` + (params.length ? "?" + params.join("&") : "");
+    try {
+        const res = await fetch(url);
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            alert(data.error || "匯出失敗。");
+            return;
+        }
+        // 從伺服器附件標頭取檔名（含時間區間），失敗時退回預設
+        const disp = res.headers.get("Content-Disposition") || "";
+        const match = disp.match(/filename="?([^"]+)"?/);
+        const blob = await res.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = match ? match[1] : "smartledger_records.csv";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(a.href);
+    } catch (err) {
+        console.error("CSV 匯出失敗：", err);
+        alert("匯出失敗，請確認伺服器是否運行中。");
+    }
+}
+
+async function handleImportFile(event) {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = "";   // 清空讓同一檔案可重複選取
+    if (!file) return;
+
+    const preview = document.getElementById("import-preview");
+    const status = document.getElementById("import-status");
+    status.textContent = "解析中……";
+    preview.style.display = "none";
+    importPending = null;
+
+    try {
+        const text = await file.text();
+        const res = await fetch(`${API_BASE}/records/import/preview`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ csv: text }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+            status.textContent = `預覽失敗：${data.error || "未知錯誤"}`;
+            return;
+        }
+        if (!data.valid_count) {
+            status.textContent = "沒有可匯入的合法資料。";
+            renderImportErrors(data.errors);
+            return;
+        }
+        importPending = data.records;
+        status.textContent = "";
+        renderImportPreview(file.name, data);
+    } catch (err) {
+        console.error("CSV 匯入預覽失敗：", err);
+        status.textContent = "預覽失敗，請確認檔案格式。";
+    }
+}
+
+function renderImportErrors(errors) {
+    const preview = document.getElementById("import-preview");
+    if (!errors || !errors.length) { preview.style.display = "none"; return; }
+    preview.style.display = "block";
+    preview.innerHTML = "<strong>錯誤明細：</strong><br>"
+        + errors.map(e => escapeHtml(e)).join("<br>");
+}
+
+function renderImportPreview(name, data) {
+    const preview = document.getElementById("import-preview");
+    const rows = data.records.slice(0, 20);   // 只顯示前 20 筆
+    const html = []
+        + `<strong>檔案：</strong>${escapeHtml(name)}<br>`
+        + `<strong>合法資料：</strong>${data.valid_count} 筆`
+        + (data.error_count ? `（<span style="color:#c0392b;">${data.error_count} 筆將被跳過</span>）` : "")
+        + "<br><table style=\"width:100%;border-collapse:collapse;font-size:.85rem;\">"
+        + "<thead><tr>"
+        + ["日期", "類型", "分類", "金額", "幣別", "備註"]
+            .map(h => `<th style=\"text-align:left;border-bottom:1px solid #ddd;padding:4px 6px;\">${h}</th>`)
+            .join("")
+        + "</tr></thead><tbody>"
+        + rows.map(r => `<tr>`
+            + [r.date, r.type ? "收入" : "支出", r.category,
+               Number(r.amount).toFixed(2), r.currency, r.note || ""]
+                .map(c => `<td style=\"border-bottom:1px solid #f0f0f0;padding:4px 6px;\">${escapeHtml(String(c))}</td>`)
+                .join("")
+            + "</tr>").join("")
+        + "</tbody></table>";
+    if (data.valid_count > rows.length) {
+        html.push(`<p class="hint">……另有 ${data.valid_count - rows.length} 筆未顯示。</p>`);
+    }
+    if (data.errors && data.errors.length) {
+        html.push("<p class=\"hint\" style=\"color:#c0392b;\">錯誤範例："
+            + data.errors.slice(0, 5).map(e => escapeHtml(e)).join("；") + "</p>");
+    }
+    html.push(`<div class="ai-row ai-row-actions">`
+        + `<button type="button" class="btn btn-primary" id="btn-import-confirm">確認匯入 ${data.valid_count} 筆</button>`
+        + `</div>`);
+    preview.style.display = "block";
+    preview.innerHTML = html.join("");
+    document.getElementById("btn-import-confirm").addEventListener("click", confirmImport);
+}
+
+async function confirmImport() {
+    if (!importPending || !importPending.length) return;
+    const status = document.getElementById("import-status");
+    status.textContent = "寫入中……";
+    try {
+        const res = await fetch(`${API_BASE}/records/import/confirm`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ records: importPending }),
+        });
+        const data = await res.json();
+        if (res.ok) {
+            status.textContent = `匯入完成：新增 ${data.imported} 筆。`;
+            importPending = null;
+            document.getElementById("import-preview").style.display = "none";
+            await loadRecords();   // 重新整理帳目列表
+            await loadStats();     // 同步更新摘要與圖表
+        } else {
+            status.textContent = `匯入失敗：${data.error || "未知錯誤"}`;
+        }
+    } catch (err) {
+        console.error("CSV 匯入確認失敗：", err);
+        status.textContent = "匯入失敗，請確認伺服器是否運行中。";
+    }
+}
 
 // AI 可能回傳的同義分類 → 對應到共用分類清單（降低無法對應的機率）
 const AI_CATEGORY_SYNONYMS = {
@@ -2057,11 +2207,17 @@ function renderExpenseTable() {
             ? `<button class="btn btn-sm btn-delete" onclick="deleteGroupExpense(${e.expense_id})">刪除</button>`
             : "";
         const splitNames = e.splits.map(memberName).join("、");
+        // F1：多幣別顯示——原幣別金額＋TWD 折算（後端已附 amount_twd）
+        const cur = e.currency || "TWD";
+        const amountHtml = cur === "TWD"
+            ? fmtNT(e.amount)
+            : `${e.amount.toLocaleString("zh-TW", { minimumFractionDigits: 2 })} ${cur}`
+                + `<div class="amount-twd">≈ ${fmtNT(e.amount_twd != null ? e.amount_twd : e.amount)}</div>`;
         return `
             <tr>
                 <td>${e.date}</td>
                 <td>${escapeHtml(e.category)}</td>
-                <td class="amount-cell type-expense">${fmtNT(e.amount)}</td>
+                <td class="amount-cell type-expense">${amountHtml}</td>
                 <td>${escapeHtml(memberName(e.payer_id))}</td>
                 <td>${escapeHtml(splitNames)}</td>
                 <td>${escapeHtml(e.note)}</td>
@@ -2120,6 +2276,7 @@ async function handleAddExpense(e) {
         date: document.getElementById("expense-date").value,
         category: document.getElementById("expense-category").value.trim(),
         amount: parseFloat(document.getElementById("expense-amount").value),
+        currency: document.getElementById("expense-currency").value,
         payer_id: document.getElementById("expense-payer").value,
         split_ids: splitIds,
         note: document.getElementById("expense-note").value.trim(),
