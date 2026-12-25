@@ -407,6 +407,18 @@ AI_PROMPT_TEMPLATE = (
     "今日日期：%s。\n記帳內容：\n%s"
 )
 
+# 分帳群組 AI 記帳：解析文字成支出陣列，付款人須為群組成員
+SPLIT_AI_PARSE_PROMPT = (
+    "以下文字可能包含一或多筆共同支出（單行可能同時出現多筆），"
+    "請全部轉換為 JSON 陣列，僅回傳 JSON 陣列（無解釋、無代碼圍欄）。\n"
+    "每個元素格式：{\"date\":\"YYYY-MM-DD\",\"category\":\"分類\","
+    "\"amount\":數字,\"note\":\"備註\",\"payer\":\"付款人\"}\n"
+    "付款人 payer 必須是以下群組成員名稱其中之一：\n%s\n"
+    "分類限：飲食、交通、娛樂、居住、醫療、購物、其他；無法判斷填「其他」。\n"
+    "沒有特別提到日期的項目，日期一律使用今日日期。\n"
+    "今日日期：%s。\n記帳內容：\n%s"
+)
+
 
 def load_ai_config(username=None):
     """讀取 AI 設定（端點、模型、金鑰、逾時）。
@@ -783,6 +795,125 @@ def handle_ai_parse(post, username=None):
     if errors:
         result["skipped"] = len(errors)
     return result
+
+
+def handle_split_ai_parse(post, username):
+    """處理 /api/groups/<gid>/ai-parse：把自然語言批量記帳解析為分帳支出。
+
+    與主帳本的 handle_ai_parse 相同策略（prompt → JSON → 逐筆驗證），
+    差異在付款人 payer 須對應到群組成員（回傳 payer_id 供前端預覽確認）。
+    至少解析出一筆時回傳 {"ok": True, "records": [...]}；
+    全部失敗時回傳 {"ok": False, "error": ...}，由前端提示改用手動輸入。
+    """
+    gid = post.get("gid")
+    try:
+        group_id = int(gid)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "群組編號格式錯誤。"}
+
+    group = next((g for g in split_store.load_groups()
+                  if g["group_id"] == group_id), None)
+    if group is None:
+        return {"ok": False, "error": "找不到群組。"}
+
+    # 身分驗證：操作者必須是該組成員（名稱與登入帳號綁定）
+    members = [m for m in split_store.load_members()
+               if m["group_id"] == group_id]
+    my_name = DEMO_USERS[username]["name"]
+    if not any(m["name"] == my_name for m in members):
+        return {"ok": False, "error": "無權限：請先以成員身分加入群組。"}
+
+    text = post.get("text", "")
+    if not isinstance(text, str) or not text.strip():
+        return {"ok": False, "error": "請輸入要解析的記帳內容。"}
+    text = text.strip()[:2000]
+
+    cfg = load_ai_config(username)
+    if not cfg["base_url"]:
+        return {"ok": False, "error": (
+            "AI 服務未設定：可在「AI 助手 → AI 設定」填入自備端點，"
+            "或請管理員設定 web/ai_config.json，請改用手動輸入。")}
+
+    member_list = "、".join(m["name"] for m in members)
+    prompt = SPLIT_AI_PARSE_PROMPT % (
+        member_list, date.today().isoformat(), text)
+    content, err = ai_request(cfg, prompt)
+    if err:
+        return {"ok": False, "error": err + "，請改用手動輸入。"}
+
+    arr = ai_extract_json_array(content)
+    if not isinstance(arr, list):
+        return {"ok": False, "error": "AI 回傳非 JSON 陣列格式，請改用手動輸入。"}
+    if not arr:
+        return {"ok": False, "error": "AI 未能解析出任何支出，請檢查輸入內容。"}
+
+    records, errors = [], []
+    for obj in arr:
+        rec, rec_err = _parse_split_ai_record(obj, members)
+        if rec is not None:
+            records.append(rec)
+        else:
+            errors.append(rec_err)
+
+    if not records:
+        return {"ok": False, "error": (
+            f"AI 回傳的支出皆驗證失敗（{errors[0]}），請改用手動輸入。")}
+
+    result = {"ok": True, "records": records}
+    if errors:
+        result["skipped"] = len(errors)
+    return result
+
+
+def _parse_split_ai_record(obj, members):
+    """驗證 AI 回傳陣列中的單一筆分帳支出。
+
+    成功回傳 (record, None)；失敗回傳 (None, 錯誤訊息)。
+    付款人比對順序：精確比對 → 單向包含（容忍「華」對「小華」等變體）；
+    無法對應到成員時該筆跳過。日期無效時退回今日（批量模式較寬容）。
+    """
+    if not isinstance(obj, dict):
+        return None, "元素不是物件"
+
+    try:
+        amount = float(obj.get("amount"))
+    except (TypeError, ValueError):
+        return None, "金額格式錯誤"
+    if amount <= 0.0 or amount >= 1e15:
+        return None, "金額超出範圍"
+
+    note = str(obj.get("note", "")).strip()[:128]
+
+    category = str(obj.get("category", "")).strip()[:32]
+    if not category:
+        category = "其他"
+
+    rec_date = ai_validate_date(str(obj.get("date", "")))
+    if rec_date is None:
+        rec_date = date.today().isoformat()
+
+    payer_text = str(obj.get("payer", "")).strip()
+    payer = None
+    for m in members:                       # 1. 精確比對
+        if m["name"] == payer_text:
+            payer = m
+            break
+    if payer is None and payer_text:        # 2. 單向包含比對
+        for m in members:
+            if payer_text in m["name"] or m["name"] in payer_text:
+                payer = m
+                break
+    if payer is None:
+        return None, f"付款人「{payer_text}」不是群組成員"
+
+    return {
+        "date": rec_date,
+        "category": category,
+        "amount": amount,
+        "note": note,
+        "payer_id": payer["member_id"],
+        "payer_name": payer["name"],
+    }, None
 
 
 # ----------------------------------------------------------------------
@@ -1545,6 +1676,20 @@ class LedgerHandler(BaseHTTPRequestHandler):
                 return
             self._send_json(result, 201)
             return
+
+        # 分帳 AI 智能記帳：解析自然語言成多筆支出（前端預覽確認後新增）
+        if parsed.path.startswith("/api/groups/") and \
+                parsed.path.endswith("/ai-parse"):
+            parts = parsed.path.split("/")
+            if len(parts) >= 5 and parts[3].isdigit():
+                data = self._read_body()
+                if data is None:
+                    self._send_json({"error": "Invalid JSON"}, 400)
+                    return
+                data["gid"] = int(parts[3])
+                self._send_json(handle_split_ai_parse(
+                    data, self._session_username()))
+                return
 
         if parsed.path.startswith("/api/groups/") and \
                 parsed.path.endswith("/expenses"):

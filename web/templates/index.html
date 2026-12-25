@@ -575,6 +575,18 @@
                 <button class="btn-close" id="btn-expense-close">×</button>
             </div>
             <form id="expense-form">
+                <!-- AI 智能記帳：與帳目列表相同，解析後預覽確認新增 -->
+                <div class="ai-box">
+                    <label for="split-ai-input">AI 智能記帳（每行一筆，可批量）</label>
+                    <textarea id="split-ai-input" rows="3" maxlength="2000"
+                              placeholder="例：小華付午餐 350、小明付計程車 200&#10;誰付了什麼，直接寫即可"></textarea>
+                    <div class="ai-row ai-row-actions">
+                        <button type="button" class="btn btn-primary" id="btn-split-ai-parse">AI 解析</button>
+                    </div>
+                    <p class="ai-status" id="split-ai-status"></p>
+                    <!-- 解析結果預覽：確認後批次新增 -->
+                    <div class="ai-preview" id="split-ai-preview" style="display:none;"></div>
+                </div>
                 <div class="form-group">
                     <label>日期</label>
                     <input type="date" id="expense-date" required>

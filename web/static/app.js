@@ -160,6 +160,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     document.getElementById("btn-expense-close").addEventListener("click", closeExpenseModal);
     document.getElementById("btn-expense-cancel").addEventListener("click", closeExpenseModal);
     document.getElementById("expense-form").addEventListener("submit", handleAddExpense);
+    document.getElementById("btn-split-ai-parse").addEventListener("click", handleSplitAiParse);
     document.getElementById("btn-split-all").addEventListener("click", () => setSplitChecks(true));
     document.getElementById("btn-split-none").addEventListener("click", () => setSplitChecks(false));
     document.getElementById("btn-copy-link").addEventListener("click", copyShareLink);
@@ -2076,6 +2077,8 @@ function openExpenseModal() {
     if (!d) return;
     const form = document.getElementById("expense-form");
     form.reset();
+    hideSplitAiPreview();
+    setSplitAiStatus("", "");
     document.getElementById("expense-error").textContent = "";
     document.getElementById("expense-date").value =
         new Date().toISOString().slice(0, 10);
@@ -2096,6 +2099,7 @@ function openExpenseModal() {
 
 function closeExpenseModal() {
     document.getElementById("expense-modal").style.display = "none";
+    hideSplitAiPreview();
 }
 
 function setSplitChecks(checked) {
@@ -2135,6 +2139,150 @@ async function handleAddExpense(e) {
     } catch (err) {
         document.getElementById("expense-error").textContent = err.message;
     }
+}
+
+// ----- 分帳 AI 智能記帳（與帳目列表相同流程：解析 → 預覽 → 確認新增） -----
+
+// 目前預覽中的分帳批量解析結果（確認新增前暫存於前端）
+let splitBatchRecords = [];
+let splitBatchSkipped = 0;
+
+async function handleSplitAiParse() {
+    const identity = myIdentity(currentGroupId);
+    if (!identity || !currentGroupId) return;
+
+    const input = document.getElementById("split-ai-input");
+    const btn = document.getElementById("btn-split-ai-parse");
+    const text = input.value.trim();
+    if (!text) {
+        setSplitAiStatus("請輸入記帳內容，例如：「小華付午餐350、小明付計程車200」（單行可多筆、可多行批量）。", "error");
+        return;
+    }
+
+    btn.disabled = true;
+    hideSplitAiPreview();
+    setSplitAiStatus("AI 解析中…（推理模型約需數秒至數十秒）", "loading");
+
+    try {
+        const resp = await fetch(`${API_BASE}/groups/${currentGroupId}/ai-parse`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || !data.ok) {
+            throw new Error(data.error || "AI 解析失敗");
+        }
+        showSplitAiPreview(data.records || [], data.skipped || 0);
+        input.value = "";
+    } catch (err) {
+        setSplitAiStatus(err.message + "，或改用手動輸入。", "error");
+    } finally {
+        btn.disabled = false;
+    }
+}
+
+// 顯示批量解析預覽清單：可刪除單筆，確認後批次新增
+function showSplitAiPreview(records, skipped) {
+    splitBatchRecords = records.map(r => ({ ...r }));
+    splitBatchSkipped = skipped || 0;
+    renderSplitAiPreview();
+    document.getElementById("split-ai-preview").style.display = "block";
+    setSplitAiStatus("", "");
+}
+
+function hideSplitAiPreview() {
+    splitBatchRecords = [];
+    splitBatchSkipped = 0;
+    const box = document.getElementById("split-ai-preview");
+    if (!box) return;
+    box.innerHTML = "";
+    box.style.display = "none";
+}
+
+function renderSplitAiPreview() {
+    const box = document.getElementById("split-ai-preview");
+
+    let html = `<div class="ai-preview-head">解析出 ${splitBatchRecords.length} 筆支出`;
+    if (splitBatchSkipped > 0) {
+        html += `（另有 ${splitBatchSkipped} 筆無法解析，已跳過）`;
+    }
+    html += "，確認無誤後按「確認新增」：";
+    html += `</div><div class="ai-preview-list">`;
+    splitBatchRecords.forEach((rec, idx) => {
+        const noteText = rec.note ? "｜" + escapeHtml(rec.note) : "";
+        html += `<div class="ai-preview-item">
+            <span class="ai-preview-info">${rec.date}｜${escapeHtml(rec.category)}｜${fmtNT(rec.amount)}｜付款人：${escapeHtml(rec.payer_name || "")}${noteText}</span>
+            <button type="button" class="ai-preview-del" data-idx="${idx}" title="刪除這筆">×</button>
+        </div>`;
+    });
+    html += `</div>
+        <button type="button" class="btn btn-primary btn-batch-confirm" id="btn-split-batch-confirm">確認新增（${splitBatchRecords.length} 筆，全員平均分攤）</button>`;
+
+    box.innerHTML = html;
+
+    box.querySelectorAll(".ai-preview-del").forEach(btn => {
+        btn.addEventListener("click", () => {
+            splitBatchRecords.splice(Number(btn.dataset.idx), 1);
+            if (splitBatchRecords.length === 0) hideSplitAiPreview();
+            else renderSplitAiPreview();
+        });
+    });
+    document.getElementById("btn-split-batch-confirm").addEventListener("click", confirmSplitAiBatch);
+}
+
+// 批次新增：逐筆 POST /api/groups/<gid>/expenses，全成功即關閉 Modal 並刷新詳情
+async function confirmSplitAiBatch() {
+    if (splitBatchRecords.length === 0) return;
+    const identity = myIdentity(currentGroupId);
+    if (!identity || !currentGroupId) return;
+
+    const btn = document.getElementById("btn-split-batch-confirm");
+    btn.disabled = true;
+
+    // 預設全員平均拆分（與手動新增 Modal 的預設行為一致）
+    const allMemberIds = (currentGroupDetail?.members || []).map(m => m.member_id);
+
+    const total = splitBatchRecords.length;
+    let ok = 0, fail = 0;
+    for (const rec of splitBatchRecords) {
+        try {
+            const resp = await fetch(`${API_BASE}/groups/${currentGroupId}/expenses`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    date: rec.date,
+                    category: rec.category,
+                    amount: rec.amount,
+                    note: rec.note,
+                    payer_id: rec.payer_id,
+                    split_ids: allMemberIds,
+                    member_id: identity.member_id,
+                }),
+            });
+            if (resp.ok) ok++; else fail++;
+        } catch (err) {
+            fail++;
+        }
+        setSplitAiStatus(`新增中…（${ok + fail}/${total}）`, "loading");
+    }
+
+    if (fail === 0) {
+        hideSplitAiPreview();
+        closeExpenseModal();
+        await openGroup(currentGroupId);   // 重新載入詳情以更新餘額
+    } else {
+        // 失敗的筆數保留在預覽清單中，可修正後重試
+        setSplitAiStatus(`新增完成：成功 ${ok} 筆、失敗 ${fail} 筆，失敗的已保留在清單中可重試。`, "error");
+        splitBatchRecords = splitBatchRecords.slice(ok);
+        renderSplitAiPreview();
+    }
+}
+
+function setSplitAiStatus(msg, kind) {
+    const el = document.getElementById("split-ai-status");
+    el.textContent = msg;
+    el.className = "ai-status" + (kind ? " ai-" + kind : "");
 }
 
 // ----- 刪除支出 -----
