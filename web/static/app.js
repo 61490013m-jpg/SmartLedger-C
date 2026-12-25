@@ -14,6 +14,21 @@ const CATEGORY_COLORS = {
     "其他": "#8e8e93",
 };
 
+// 自訂分類的延伸調色板：預設 8 色以外的分類以此分配，避免全部落入同一灰色難辨識
+const CATEGORY_EXTRA_COLORS = [
+    "#5ac8fa", "#ffcc00", "#ff9f0a", "#30d158",
+    "#66d4cf", "#0a84ff", "#c644fc", "#ff6482",
+    "#a2845e", "#7b68ee", "#2ecc71", "#e84393",
+];
+
+// 取得分類顏色：預設分類用固定色；自訂分類以名稱雜湊自延伸調色板取色（同名同色、跨渲染穩定）
+function categoryColor(name) {
+    if (CATEGORY_COLORS[name]) return CATEGORY_COLORS[name];
+    let hash = 0;
+    for (const ch of String(name)) hash = (hash * 31 + ch.codePointAt(0)) >>> 0;
+    return CATEGORY_EXTRA_COLORS[hash % CATEGORY_EXTRA_COLORS.length];
+}
+
 // 預設分類（與 C 版 k_default_categories 一致，供重設使用）
 const DEFAULT_CATEGORIES = ["飲食", "交通", "娛樂", "居住", "醫療", "購物", "薪資", "其他"];
 
@@ -683,7 +698,16 @@ function renderChart() {
     const items = latestStats.by_category.filter(c => !excludedCats.has(c.category));
     const cats = items.map(c => c.category);
     const amounts = items.map(c => c.amount);
-    const colors = cats.map(c => CATEGORY_COLORS[c] || "#6b7280");
+    // 自訂分類指派不重複的延伸調色板顏色，避免多塊同色難辨識
+    const usedColors = new Set(cats.map(c => CATEGORY_COLORS[c]).filter(Boolean));
+    let extraIdx = 0;
+    const nextExtraColor = () => {
+        while (usedColors.has(CATEGORY_EXTRA_COLORS[extraIdx % CATEGORY_EXTRA_COLORS.length])) extraIdx++;
+        const col = CATEGORY_EXTRA_COLORS[extraIdx % CATEGORY_EXTRA_COLORS.length];
+        usedColors.add(col);
+        return col;
+    };
+    const colors = cats.map(c => CATEGORY_COLORS[c] || nextExtraColor());
 
     chartInstance = new Chart(ctx, {
         type: "doughnut",
@@ -837,7 +861,7 @@ function renderCategoryList() {
         const icon = categoryIcon(c);
         const iconHtml = icon
             ? icon
-            : `<span class="category-dot" style="background:${CATEGORY_COLORS[c] || "#6b7280"}"></span>`;
+            : `<span class="category-dot" style="background:${categoryColor(c)}"></span>`;
         return `
         <li class="category-item">
             <button type="button" class="category-icon-btn" data-name="${escapeHtml(c)}"
